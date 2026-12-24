@@ -24,6 +24,8 @@ func _initialize() -> void:
 			var okq: bool = _run_day(st, ai, false, step)
 			if not okq:
 				print("quick day failed: mode=", st.mode, " day=", st.day, " time=", st.day_time)
+			if st.pending_reward and not st.reward_options.is_empty():
+				st.apply_upgrade(str(st.reward_options[0]))
 			st.end_day_continue()
 			continue
 		print("=== DAY ", st.day, " ", st.weather, " order_sec=", st.priority_sector)

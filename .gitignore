@@ -13,3 +13,6 @@ export_presets.cfg
 
 # Журналы и временные файлы
 *.log
+
+# Служебные файлы импорта скриншотов (сами PNG в docs/screenshots/ хранятся)
+docs/screenshots/*.import

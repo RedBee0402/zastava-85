@@ -44,6 +44,9 @@ var _exec_log_count: int = -1
 var _intro_active: bool = false
 var _uitest_active: bool = false
 var _uitest_time: float = 0.0
+var _alert_sound_id: int = -1
+var _last_autosave_t: float = 0.0
+var _menu_note: String = ""
 
 # --- мобильный режим (портретная раскладка: карта сверху, панель снизу)
 var mobile: bool = false
@@ -58,6 +61,7 @@ var _drag_touch: int = -1
 
 # --- виджеты режима исполнения
 var lbl_exec_sub: Label
+var exec_tutorial_box: VBoxContainer
 var exec_alerts_box: VBoxContainer
 var exec_plans_box: VBoxContainer
 var exec_stats_label: Label
@@ -76,6 +80,10 @@ func _ready() -> void:
 	Ui.setup()
 	theme = Ui.theme
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# звук: настройки, синтез эффектов и щелчок для любой кнопки интерфейса
+	Sfx.load_prefs()
+	Sfx.setup(self)
+	get_tree().node_added.connect(_on_node_added)
 	if mobile:
 		# портретная «телефонная» логическая ширина 480 (на планшете расширяется),
 		# высота подстраивается под экран (expand)
@@ -102,6 +110,16 @@ func _ready() -> void:
 
 
 # ====================================================================== ПОСТРОЕНИЕ КАРКАСА
+
+func _on_node_added(n: Node) -> void:
+	if n is BaseButton and not n.has_meta("sfx_hooked"):
+		n.set_meta("sfx_hooked", true)
+		(n as BaseButton).pressed.connect(_on_any_button_pressed)
+
+
+func _on_any_button_pressed() -> void:
+	Sfx.play("click", -9.0)
+
 
 func _vbox(sep: int = 6) -> VBoxContainer:
 	var v := VBoxContainer.new()
@@ -189,6 +207,9 @@ func _build_root() -> void:
 	lbl_rating.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	rv.add_child(lbl_rating)
 	hb.add_child(rv)
+	var btn_menu := Ui.button("МЕНЮ", "dark", 12, 32)
+	btn_menu.pressed.connect(_on_menu_pressed)
+	hb.add_child(btn_menu)
 	var btn_help := Ui.button("СПРАВКА", "dark", 12, 32)
 	btn_help.pressed.connect(_on_help_pressed)
 	hb.add_child(btn_help)
@@ -332,6 +353,11 @@ func _build_root_mobile() -> void:
 	btn_help.tooltip_text = "Справка"
 	btn_help.pressed.connect(_on_help_pressed)
 	r1.add_child(btn_help)
+	var btn_menu := Ui.button("≡", "dark", 20, 44)
+	btn_menu.custom_minimum_size = Vector2(44, 44)
+	btn_menu.tooltip_text = "Меню: сохранения, словарь, звук"
+	btn_menu.pressed.connect(_on_menu_pressed)
+	r1.add_child(btn_menu)
 	lbl_weather = Ui.label("", 10, Ui.C_CREAM_DIM)
 	lbl_weather.visible = false
 	bar_v.add_child(lbl_weather)
@@ -543,6 +569,11 @@ func _show_intro() -> void:
 	ctrl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	ctrl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(ctrl)
+	var auto_info: Dictionary = state.slot_info("auto")
+	if not auto_info.is_empty():
+		var bcont := Ui.button("ПРОДОЛЖИТЬ: ДЕНЬ %d · %s" % [int(auto_info.day), str(auto_info.date)], "green_soft", 15 if mobile else 17, 44)
+		bcont.pressed.connect(_on_continue_pressed)
+		v.add_child(bcont)
 	var btn := Ui.button("ПРИНЯТЬ ДЕЛА ЗАСТАВЫ", "primary", 18 if mobile else 20, 48)
 	btn.pressed.connect(_on_intro_start)
 	v.add_child(btn)
@@ -552,23 +583,78 @@ func _show_intro() -> void:
 func _on_intro_start() -> void:
 	_hide_modal()
 	state.start_campaign()
+	state.save_game("auto")
 	current_view = "planning"
 	selected_plan_id = -1
 	_reset_scroll = true
+	_alert_sig_reset()
 	map_view.refresh()
 	_do_refresh()
 
 
-func _on_help_pressed() -> void:
-	if overlay_kind != "" and overlay_kind != "help":
-		return
-	if overlay_kind == "help":
-		_hide_modal()
+func _on_continue_pressed() -> void:
+	if not state.load_game("auto"):
+		_show_intro()
 		_do_refresh()
 		return
+	_hide_modal()
+	_after_load()
+
+
+func _alert_sig_reset() -> void:
+	_alert_ov_sig = ""
+	_exec_sig_last = ""
+	_exec_log_count = -1
+	_alert_sound_id = -1
+	_last_autosave_t = state.day_time
+
+
+## Приводит интерфейс в соответствие с загруженным состоянием (из любого сохранения).
+func _after_load() -> void:
+	selected_plan_id = -1
+	_move_armed = false
+	editing_clear()
+	_alert_sig_reset()
+	_reset_scroll = true
+	exec_alerts_box = null
+	exec_plans_box = null
+	if state.mode == "debrief":
+		current_view = "execution"
+		_setup_execution_ui()
+		_do_refresh()
+		_show_debrief()
+	elif state.mode == "execution":
+		current_view = "execution"
+		_setup_execution_ui()
+		_do_refresh()
+	else:
+		state.mode = "planning"
+		current_view = "planning"
+		map_view.selected_plan_id = -1
+		map_view.editor = {}
+		map_view.refresh()
+		_do_refresh()
+
+
+func _on_help_pressed() -> void:
+	if overlay_kind == "help":
+		_on_help_close()
+		return
+	if overlay_kind not in ["", "menu", "glossary"]:
+		return
+	_show_help()
+
+
+func _pause_for_overlay() -> void:
 	if state.mode == "execution" and state.speed > 0:
 		last_speed = state.speed
 		state.speed = 0
+		if overlay_kind == "":
+			state.save_game("auto")
+
+
+func _show_help() -> void:
+	_pause_for_overlay()
 	var p := Ui.panel(Ui.C_PAPER, Ui.C_INK, 2, _modal_pad())
 	p.custom_minimum_size = Vector2(_modal_w(900), 0)
 	var v := _vbox(8)
@@ -576,6 +662,9 @@ func _on_help_pressed() -> void:
 	var h := _hbox(8)
 	h.add_child(Ui.label("СПРАВКА", 20 if mobile else 24, Ui.C_GREEN, "bold"))
 	h.add_child(Ui.spacer(true))
+	var bgloss := Ui.button("СЛОВАРЬ", "green_soft", 13, 30)
+	bgloss.pressed.connect(_show_glossary)
+	h.add_child(bgloss)
 	var bclose := Ui.button("ПОНЯТНО", "primary", 13, 30)
 	bclose.pressed.connect(_on_help_close)
 	h.add_child(bclose)
@@ -592,9 +681,180 @@ func _on_help_pressed() -> void:
 	_set_modal(p, "help")
 
 
+func _show_glossary() -> void:
+	_pause_for_overlay()
+	var p := Ui.panel(Ui.C_PAPER, Ui.C_INK, 2, _modal_pad())
+	p.custom_minimum_size = Vector2(_modal_w(860), 0)
+	var v := _vbox(8)
+	p.add_child(v)
+	var h := _hbox(8)
+	h.add_child(Ui.label("СЛОВАРЬ ТЕРМИНОВ", 19 if mobile else 24, Ui.C_GREEN, "bold"))
+	h.add_child(Ui.spacer(true))
+	var bback := Ui.button("К СПРАВКЕ", "green_soft", 12, 30)
+	bback.pressed.connect(_show_help)
+	h.add_child(bback)
+	var bclose := Ui.button("ПОНЯТНО", "primary", 13, 30)
+	bclose.pressed.connect(_on_help_close)
+	h.add_child(bclose)
+	v.add_child(h)
+	v.add_child(Ui.hline(Ui.C_INK_SOFT))
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(0, clampf(size.y - 250.0, 260.0, 860.0) if mobile else 640.0)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.scroll_deadzone = 8
+	v.add_child(sc)
+	var c := _vbox(8)
+	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(c)
+	for item in GameData.GLOSSARY:
+		var card := Ui.panel(Ui.C_PAPER_LIGHT, Ui.C_INK_FAINT, 1, 8)
+		var cv := _vbox(2)
+		card.add_child(cv)
+		cv.add_child(Ui.label(str(item[0]), 13.5 if mobile else 14.5, Ui.C_GREEN, "bold", true))
+		var dl := Ui.label(str(item[1]), 12.5 if mobile else 13, Ui.C_INK, "body", true)
+		dl.add_theme_constant_override("line_spacing", 2)
+		cv.add_child(dl)
+		c.add_child(card)
+	_set_modal(p, "glossary")
+
+
 func _on_help_close() -> void:
 	_hide_modal()
 	_do_refresh()
+
+
+# ====================================================================== МЕНЮ, СОХРАНЕНИЯ, ЗВУК
+
+func _on_menu_pressed() -> void:
+	if overlay_kind == "menu":
+		_on_help_close()
+		return
+	if overlay_kind not in ["", "help", "glossary"]:
+		return
+	_pause_for_overlay()
+	_menu_note = ""
+	_show_menu()
+
+
+func _slot_title(slot: String) -> String:
+	match slot:
+		"auto":
+			return "Автосохранение"
+		"slot1":
+			return "Сохранение 1"
+		"slot2":
+			return "Сохранение 2"
+	return "Сохранение 3"
+
+
+func _show_menu() -> void:
+	var p := Ui.panel(Ui.C_PAPER, Ui.C_INK, 2, _modal_pad())
+	p.custom_minimum_size = Vector2(_modal_w(760), 0)
+	var v := _vbox(8)
+	p.add_child(v)
+	var h := _hbox(8)
+	h.add_child(Ui.label("МЕНЮ", 20 if mobile else 24, Ui.C_GREEN, "bold"))
+	h.add_child(Ui.spacer(true))
+	var bclose := Ui.button("ПРОДОЛЖИТЬ", "primary", 13, 32)
+	bclose.pressed.connect(_on_help_close)
+	h.add_child(bclose)
+	v.add_child(h)
+	v.add_child(Ui.hline(Ui.C_INK_SOFT))
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 6)
+	row.add_theme_constant_override("v_separation", 6)
+	v.add_child(row)
+	var bh := Ui.button("СПРАВКА", "green_soft", 13, 38)
+	bh.pressed.connect(_show_help)
+	row.add_child(bh)
+	var bg := Ui.button("СЛОВАРЬ ТЕРМИНОВ", "green_soft", 13, 38)
+	bg.pressed.connect(_show_glossary)
+	row.add_child(bg)
+	var bs := Ui.button("ЗВУК: ВКЛ" if Sfx.enabled else "ЗВУК: ВЫКЛ", "green_soft" if Sfx.enabled else "ghost", 13, 38)
+	bs.pressed.connect(_toggle_sound)
+	row.add_child(bs)
+	if _menu_note != "":
+		v.add_child(Ui.label(_menu_note, 12, C_GREEN_DARKEN, "bold", true))
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(0, clampf(size.y - 300.0, 200.0, 560.0) if mobile else 430.0)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.scroll_deadzone = 8
+	v.add_child(sc)
+	var c := _vbox(7)
+	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(c)
+	c.add_child(Ui.label("СОХРАНЕНИЯ (один формат для ПК и телефона)", 11.5, Ui.C_INK_SOFT, "bold"))
+	c.add_child(Ui.label("Игра сохраняется сама: в начале суток, в ходе дня, при паузе и после разбора. Своё сохранение можно записать в один из трёх слотов.", 11.5, Ui.C_INK_SOFT, "italic", true))
+	for slot in GameState.SAVE_SLOTS:
+		c.add_child(_save_slot_row(str(slot)))
+	_set_modal(p, "menu")
+
+
+func _save_slot_row(slot: String) -> Control:
+	var info: Dictionary = state.slot_info(slot)
+	var card := Ui.panel(Ui.C_PAPER_LIGHT, Ui.C_INK_FAINT, 1, 7)
+	var v := _vbox(4)
+	card.add_child(v)
+	var top := _hbox(6)
+	top.add_child(Ui.label(_slot_title(slot), 12.5, Ui.C_INK, "bold"))
+	var sub_txt: String = "пусто"
+	if not info.is_empty():
+		sub_txt = "день %d · %s · оценка %d · %s · %s" % [int(info.day), str(info.date), int(round(float(info.rating))), str(info.mode_text), str(info.saved_at)]
+	var sl := Ui.label(sub_txt, 10.5, Ui.C_INK_SOFT, "mono", true)
+	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	top.add_child(sl)
+	v.add_child(top)
+	var flow := HFlowContainer.new()
+	flow.add_theme_constant_override("h_separation", 6)
+	flow.add_theme_constant_override("v_separation", 4)
+	var can_save: bool = state.mode in ["planning", "execution", "debrief"]
+	if can_save:
+		var bsave := Ui.button("СОХРАНИТЬ", "green_soft", 12, 32)
+		bsave.pressed.connect(_on_save_slot.bind(slot))
+		flow.add_child(bsave)
+	if not info.is_empty():
+		var bload := Ui.button("ЗАГРУЗИТЬ", "primary", 12, 32)
+		bload.pressed.connect(_on_load_slot.bind(slot))
+		flow.add_child(bload)
+		var bdel := Ui.button("УДАЛИТЬ", "ghost", 12, 32)
+		bdel.pressed.connect(_on_delete_slot.bind(slot))
+		flow.add_child(bdel)
+	v.add_child(flow)
+	return card
+
+
+func _on_save_slot(slot: String) -> void:
+	if state.save_game(slot):
+		_menu_note = "Сохранено: %s (день %d)." % [_slot_title(slot), state.day]
+		Sfx.play("good", -6.0)
+	else:
+		_menu_note = "Не удалось сохранить: сейчас игру записать нельзя."
+	_show_menu()
+
+
+func _on_load_slot(slot: String) -> void:
+	if state.load_game(slot):
+		_hide_modal()
+		_after_load()
+	else:
+		_menu_note = "Не удалось загрузить сохранение."
+		_show_menu()
+
+
+func _on_delete_slot(slot: String) -> void:
+	state.delete_save(slot)
+	_menu_note = "Сохранение удалено: %s." % _slot_title(slot)
+	_show_menu()
+
+
+func _toggle_sound() -> void:
+	Sfx.enabled = not Sfx.enabled
+	Sfx.save_prefs()
+	if overlay_kind == "menu":
+		_show_menu()
+	else:
+		request_refresh()
 
 
 func _show_debrief() -> void:
@@ -708,6 +968,10 @@ func _show_debrief() -> void:
 	total_row.add_child(Ui.label("%+d · %s" % [dlta, Ui.rating_word(b)], 13 if mobile else 17, dcol, "bold"))
 	v.add_child(total_row)
 
+	if state.pending_reward:
+		var rn := Ui.label("Командование выделило заставе улучшение: после разбора вы сможете его выбрать.", 12.5, Ui.C_GOLD_DARK, "bold", true)
+		rn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(rn)
 	var btn := Ui.button("К ПЛАНИРОВАНИЮ СЛЕДУЮЩИХ СУТОК" if state.day < GameData.DAYS else "ИТОГОВАЯ ОЦЕНКА СЛУЖБЫ", "primary" if state.day < GameData.DAYS else "gold", 16 if mobile else 18, 48)
 	btn.pressed.connect(_on_debrief_continue)
 	v.add_child(btn)
@@ -720,15 +984,65 @@ func _on_debrief_continue() -> void:
 		return
 	_hide_modal()
 	selected_plan_id = -1
+	var dl: float = float(state.day_summary.get("end_rating", state.rating)) - float(state.day_summary.get("start_rating", state.rating))
+	Sfx.play("good" if dl >= 0.0 else "bad", -7.0)
+	if state.pending_reward:
+		_show_reward()
+		return
+	_continue_after_debrief()
+
+
+func _continue_after_debrief() -> void:
 	state.end_day_continue()
 	if state.mode == "end":
 		_show_end()
 		_do_refresh()
 		return
+	if state.tutorial_step >= 4:
+		state.tutorial_step = -1
 	current_view = "planning"
 	_reset_scroll = true
+	state.save_game("auto")
+	_alert_sig_reset()
 	map_view.refresh()
 	_do_refresh()
+
+
+func _show_reward() -> void:
+	var p := Ui.panel(Ui.C_PAPER, Ui.C_INK, 2, _modal_pad())
+	p.custom_minimum_size = Vector2(_modal_w(720), 0)
+	var v := _vbox(8)
+	p.add_child(v)
+	var title := Ui.label("НАГРАДА КОМАНДОВАНИЯ", 19 if mobile else 25, Ui.C_GREEN, "bold")
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(title)
+	var sub := Ui.label("Командование выделило заставе улучшение. Выберите одно — оно останется до конца кампании.", 12.5 if mobile else 14, Ui.C_INK_SOFT, "italic", true)
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(sub)
+	v.add_child(Ui.hline(Ui.C_INK_SOFT))
+	for key in state.reward_options:
+		var up: Dictionary = GameData.UPGRADES.get(str(key), {})
+		if up.is_empty():
+			continue
+		var card := Ui.panel(Ui.C_PAPER_LIGHT, Ui.C_INK_SOFT, 1, 10)
+		var cv := _vbox(4)
+		card.add_child(cv)
+		cv.add_child(Ui.label(str(up.name), 14.5, Ui.C_GREEN, "bold", true))
+		cv.add_child(Ui.label(str(up.desc), 12.5 if mobile else 13, Ui.C_INK, "body", true))
+		var b := Ui.button("ВЫБРАТЬ: " + str(up.short).to_upper(), "primary", 13, 36)
+		b.pressed.connect(_on_reward_chosen.bind(str(key)))
+		cv.add_child(b)
+		v.add_child(card)
+	_set_modal(p, "reward")
+
+
+func _on_reward_chosen(key: String) -> void:
+	if overlay_kind != "reward":
+		return
+	_hide_modal()
+	state.apply_upgrade(key)
+	Sfx.play("good")
+	_continue_after_debrief()
 
 
 func _show_end() -> void:
@@ -776,6 +1090,11 @@ func _show_end() -> void:
 		["Приказов дня выполнено", "%d из %d" % [int(st.get("order_done_days", 0)), GameData.DAYS]],
 		["Ложных выездов по тревоге", "%d" % int(st.get("false_searches", 0))],
 	]
+	if not state.upgrades.is_empty():
+		var ups: Array = []
+		for k in state.upgrades:
+			ups.append(str(GameData.UPGRADES[k].short))
+		rows.append(["Улучшения заставы", ", ".join(ups)])
 	var rfs: int = 13 if mobile else 14
 	for row in rows:
 		var h := _hbox(8)
@@ -803,10 +1122,12 @@ func _show_end() -> void:
 func _on_new_campaign() -> void:
 	_hide_modal()
 	state.start_campaign()
+	state.save_game("auto")
 	current_view = "planning"
 	selected_plan_id = -1
 	_reset_scroll = true
-	editor = {}
+	editing_clear()
+	_alert_sig_reset()
 	map_view.editor = {}
 	map_view.refresh()
 	_do_refresh()
@@ -1038,6 +1359,8 @@ func _on_alert_dispatch(aid: int, pid: int) -> void:
 		_move_armed = false
 		_alert_ov_sig = ""
 		_exec_sig_last = ""
+		if state.tutorial_step == 4:
+			state.tutorial_step = 5
 	request_refresh()
 
 
@@ -1048,6 +1371,8 @@ func _on_alert_dismiss(aid: int) -> void:
 	a.handled = true
 	_alert_ov_sig = ""
 	_exec_sig_last = ""
+	if state.tutorial_step == 4:
+		state.tutorial_step = 5
 	request_refresh()
 
 
@@ -1066,6 +1391,8 @@ func _toggle_pause() -> void:
 	if state.speed > 0:
 		last_speed = state.speed
 		state.speed = 0
+		if overlay_kind == "":
+			state.save_game("auto")
 	else:
 		state.speed = last_speed if last_speed > 0 else 4
 	request_refresh()
@@ -1089,7 +1416,16 @@ func _build_planning() -> void:
 	h.add_child(secret)
 	right_header.add_child(h)
 	right_header.add_child(Ui.label("День %d из %d · %s" % [state.day, GameData.DAYS, GameData.date_text(state.day)], 12, Ui.C_INK_SOFT, "body"))
+	if not state.upgrades.is_empty():
+		var ups: Array = []
+		for k in state.upgrades:
+			ups.append(str(GameData.UPGRADES[k].short))
+		right_header.add_child(Ui.label("Улучшения заставы: " + ", ".join(ups), 11, C_GREEN_DARKEN, "mono", true))
 	right_header.add_child(Ui.hline(Ui.C_INK_SOFT))
+
+	# обучение (первая кампания)
+	if state.tutorial_step >= 1 and state.tutorial_step <= 3:
+		right_content.add_child(_tutorial_panel())
 
 	# боевой приказ
 	var brief := Ui.panel(Ui.C_PAPER_LIGHT, Ui.C_INK_SOFT, 1, 10)
@@ -1103,6 +1439,19 @@ func _build_planning() -> void:
 	bv.add_child(Ui.label("ПОГОДА", 10.5, Ui.C_INK_SOFT, "mono"))
 	var wi: Dictionary = state.weather_info()
 	bv.add_child(Ui.label("%s. %s" % [wi.name, wi.hint], 12.5, Ui.C_INK_SOFT, "body", true))
+	if not state.events_today.is_empty():
+		bv.add_child(Ui.hline(Ui.C_INK_FAINT))
+		bv.add_child(Ui.label("СОБЫТИЯ ДНЯ", 10.5, Ui.C_INK_SOFT, "mono"))
+		for ev in state.events_today:
+			var ec: Color = Ui.C_INK
+			match str(ev.get("kind", "")):
+				"bad":
+					ec = Ui.C_RED_DARK
+				"good":
+					ec = C_GREEN_DARKEN
+				"warn":
+					ec = Ui.C_GOLD_DARK
+			bv.add_child(Ui.label("• " + str(ev.get("text", "")), 12.5, ec, "body", true))
 	right_content.add_child(brief)
 
 	# наряды
@@ -1155,6 +1504,36 @@ func _build_planning() -> void:
 	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	right_footer.add_child(tip)
 	_schedule_scroll_restore(sv)
+
+
+## Подсказка пошагового обучения (первая кампания).
+func _tutorial_panel() -> Control:
+	var step: int = clampi(state.tutorial_step, 1, GameData.TUTORIAL_TOTAL)
+	var p := Ui.panel(Ui.C_WARN_SOFT, Ui.C_GOLD_DARK, 2, 9)
+	var v := _vbox(4)
+	p.add_child(v)
+	var h := _hbox(6)
+	h.add_child(Ui.label("ОБУЧЕНИЕ · ШАГ %d ИЗ %d" % [step, GameData.TUTORIAL_TOTAL], 10.5, Ui.C_GOLD_DARK, "mono"))
+	h.add_child(Ui.spacer(true))
+	if mobile:
+		var bskip := Ui.button("Пропустить", "ghost", 11, 26)
+		bskip.custom_minimum_size.x = 88
+		bskip.pressed.connect(_on_tutorial_skip)
+		h.add_child(bskip)
+	v.add_child(h)
+	v.add_child(Ui.label(str(GameData.TUTORIAL_STEPS.get(step, "")), 12.5, Ui.C_INK, "body", true))
+	if not mobile:
+		var bskip2 := Ui.button("ПРОПУСТИТЬ ОБУЧЕНИЕ", "ghost", 11, 26)
+		bskip2.size_flags_horizontal = Control.SIZE_SHRINK_END
+		bskip2.pressed.connect(_on_tutorial_skip)
+		v.add_child(bskip2)
+	return p
+
+
+func _on_tutorial_skip() -> void:
+	state.tutorial_step = -1
+	_reset_scroll = false
+	request_refresh()
 
 
 ## Восстанавливает прокрутку правой панели после пересборки и подстраховывает её после перерасчёта размеров.
@@ -1329,12 +1708,16 @@ func _on_delete_plan_pressed(pid: int) -> void:
 func _on_start_day_pressed() -> void:
 	if state.mode != "planning":
 		return
+	if state.tutorial_step == 3:
+		state.tutorial_step = 4
 	state.start_day()
+	state.save_game("auto")
+	Sfx.play("start", -4.0)
 	current_view = "execution"
 	selected_plan_id = -1
 	_move_armed = false
 	editing_clear()
-	_alert_ov_sig = ""
+	_alert_sig_reset()
 	state.speed = last_speed if last_speed > 0 else 4
 	_setup_execution_ui()
 	map_view.selected_plan_id = -1
@@ -1563,6 +1946,11 @@ func _on_editor_save() -> void:
 		editor.note = str(res.errors[0])
 		_update_editor_dynamic()
 		return
+	# шаги обучения: первый наряд → 2, второй наряд → 3
+	if state.tutorial_step == 1:
+		state.tutorial_step = 2
+	if state.tutorial_step == 2 and state.plans.size() >= 2:
+		state.tutorial_step = 3
 	editor = {}
 	editor_ui = {}
 	current_view = "planning"
@@ -1862,6 +2250,7 @@ func _setup_execution_ui() -> void:
 	Ui.clear(right_content)
 	Ui.clear(right_footer)
 	lbl_exec_sub = null
+	exec_tutorial_box = null
 	exec_alerts_box = null
 	exec_plans_box = null
 	exec_stats_label = null
@@ -1877,6 +2266,10 @@ func _setup_execution_ui() -> void:
 	right_header.add_child(lbl_exec_sub)
 	right_header.add_child(Ui.hline(Ui.C_INK_SOFT))
 
+	exec_tutorial_box = VBoxContainer.new()
+	exec_tutorial_box.add_theme_constant_override("separation", 6)
+	exec_tutorial_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_content.add_child(exec_tutorial_box)
 	exec_alerts_box = VBoxContainer.new()
 	exec_alerts_box.add_theme_constant_override("separation", 6)
 	exec_alerts_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1914,7 +2307,7 @@ func _setup_execution_ui() -> void:
 
 
 func _make_exec_sig() -> String:
-	var parts: Array = [str(selected_plan_id), str(state.mode), str(_move_armed)]
+	var parts: Array = [str(selected_plan_id), str(state.mode), str(_move_armed), "T%d" % state.tutorial_step]
 	for a in state.unhandled_alerts():
 		parts.append("A%d:%s:%s" % [int(a.id), str(a.kind), str(a.handled)])
 	for p in state.plans:
@@ -1942,6 +2335,10 @@ func _refresh_execution() -> void:
 
 func _rebuild_exec_alerts() -> void:
 	Ui.clear(exec_alerts_box)
+	if exec_tutorial_box != null and is_instance_valid(exec_tutorial_box):
+		Ui.clear(exec_tutorial_box)
+		if state.tutorial_step >= 4 and state.tutorial_step <= GameData.TUTORIAL_TOTAL:
+			exec_tutorial_box.add_child(_tutorial_panel())
 	for a in state.unhandled_alerts():
 		var is_escape: bool = a.kind == "escape"
 		var bg: Color = Ui.C_WARN_SOFT if is_escape else Ui.C_RED_SOFT
@@ -2148,9 +2545,11 @@ func _notification(what: int) -> void:
 		if OS.has_feature("mobile") and state.mode == "execution" and state.speed > 0:
 			last_speed = state.speed
 			state.speed = 0
+			if overlay_kind == "":
+				state.save_game("auto")
 			request_refresh()
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
-		if overlay_kind == "help":
+		if overlay_kind in ["help", "glossary", "menu"]:
 			_on_help_close()
 		elif overlay_kind == "":
 			if current_view == "editor":
@@ -2227,7 +2626,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	var key: int = event.keycode
 	if key == KEY_ESCAPE:
-		if overlay_kind == "help":
+		if overlay_kind in ["help", "glossary", "menu"]:
 			_on_help_close()
 			get_viewport().set_input_as_handled()
 		elif overlay_kind == "" and current_view == "editor":
@@ -2276,25 +2675,42 @@ func _process(delta: float) -> void:
 			state.pause_pending = false
 			state.speed = 0
 			_on_day_finished()
-		elif state.pause_pending:
-			state.pause_pending = false
-			state.speed = 0
-			_exec_sig_last = ""
-			_alert_ov_sig = ""
-			_do_refresh()
 		else:
-			refresh_timer += delta
-			if refresh_timer >= 0.2:
-				refresh_timer = 0.0
-				if not refresh_queued:
-					_do_refresh()
+			# звук новой тревоги
+			var ua: Array = state.unhandled_alerts()
+			if not ua.is_empty():
+				var top_id: int = int(ua[ua.size() - 1].id)
+				if top_id != _alert_sound_id:
+					_alert_sound_id = top_id
+					Sfx.play("alert", -3.0)
+			# автосохранение в ходе суток (каждые 2 игровых часа)
+			if state.day_time - _last_autosave_t >= 120.0:
+				_last_autosave_t = state.day_time
+				state.save_game("auto")
+			if state.pause_pending:
+				state.pause_pending = false
+				state.speed = 0
+				_exec_sig_last = ""
+				_alert_ov_sig = ""
+				state.save_game("auto")
+				_do_refresh()
+			else:
+				refresh_timer += delta
+				if refresh_timer >= 0.2:
+					refresh_timer = 0.0
+					if not refresh_queued:
+						_do_refresh()
 
 
 func _on_day_finished() -> void:
 	# сутки завершены — показываем разбор
 	exec_alerts_box = null
 	exec_plans_box = null
+	exec_tutorial_box = null
 	alert_overlay.visible = false
+	state.pause_pending = false
+	state.save_game("auto")
+	Sfx.play("stamp", -4.0)
 	_do_refresh()
 	_show_debrief()
 
@@ -2321,6 +2737,14 @@ func _run_autoshot(dir: String) -> void:
 	_on_help_pressed()
 	await _wait_frames(5)
 	await _shot(dir + "/02b_help.png")
+	_show_glossary()
+	await _wait_frames(5)
+	await _shot(dir + "/02c_glossary.png")
+	_on_help_close()
+	await _wait_frames(4)
+	_on_menu_pressed()
+	await _wait_frames(5)
+	await _shot(dir + "/02d_menu.png")
 	_on_help_close()
 	await _wait_frames(4)
 	# редактор: пеший дозор
@@ -2395,11 +2819,29 @@ func _run_autoshot(dir: String) -> void:
 	await _wait_frames(6)
 	await _shot(dir + "/08_debrief.png")
 	# проматываем оставшиеся сутки без нарядов, чтобы снять финальный экран
+	var reward_shot: bool = false
+	var snow_shot: bool = false
 	for i in range(11):
 		_on_debrief_continue()
 		await _wait_frames(2)
+		if overlay_kind == "reward":
+			if not reward_shot:
+				reward_shot = true
+				await _wait_frames(3)
+				await _shot(dir + "/08b_reward.png")
+			if not state.reward_options.is_empty():
+				_on_reward_chosen(str(state.reward_options[0]))
+			await _wait_frames(2)
 		if state.mode == "end":
 			break
+		if state.day >= 9 and not snow_shot:
+			snow_shot = true
+			if state.weather != "snow":
+				state.weather = "snow"
+			_reset_scroll = true
+			_do_refresh()
+			await _wait_frames(6)
+			await _shot(dir + "/10_winter_snow.png")
 		_on_start_day_pressed()
 		state.speed = 0
 		var g: int = 0
@@ -2428,6 +2870,13 @@ func _find_button(node: Node, prefix: String) -> Button:
 		if r != null:
 			return r
 	return null
+
+
+func _collect_buttons(node: Node, prefix: String, out: Array) -> void:
+	if node is Button and (node as Button).text.begins_with(prefix) and (node as Button).is_visible_in_tree():
+		out.append(node)
+	for c in node.get_children():
+		_collect_buttons(c, prefix, out)
 
 
 func _to_window_pos(pos: Vector2) -> Vector2:
@@ -2468,6 +2917,17 @@ func _find_option(node: Node) -> OptionButton:
 		if r != null:
 			return r
 	return null
+
+
+## Прокручивает панель к кнопке (если она в прокручиваемой области) и нажимает её.
+func _click_panel(btn: Button) -> void:
+	if btn == null:
+		print("FAIL  _click_panel: button is null")
+		return
+	if right_scroll != null and right_scroll.is_ancestor_of(btn):
+		right_scroll.ensure_control_visible(btn)
+		await _wait_frames(3)
+	await _click_ctrl(btn)
 
 
 func _click_ctrl(c: Control) -> void:
@@ -2550,17 +3010,82 @@ func _run_uitest() -> void:
 	_check(state.mode == "planning" and overlay_kind == "", "campaign started, planning view")
 	_check(speed_box.visible == false, "speed box hidden in planning")
 	_check(current_view == "planning", "current view planning")
-	# 2. справка
+	# 1а. обучение: первый шаг виден в планировании
+	_check(state.tutorial_step == 1, "tutorial starts at step 1")
+	var bskip: Button = _find_button(right_content, "Пропустить") if mobile else _find_button(right_content, "ПРОПУСТИТЬ ОБУЧЕНИЕ")
+	_check(bskip != null, "tutorial panel with skip button shown in planning")
+	# 2. справка и словарь
 	var bh: Button = _find_button(self, "?") if mobile else _find_button(self, "СПРАВКА")
 	_check(bh != null, "help button exists")
 	await _click_ctrl(bh)
 	await _wait_frames(3)
 	_check(overlay_kind == "help", "help opened")
-	await _click_ctrl(_find_button(overlay_center, "ПОНЯТНО"))
+	var bgl: Button = _find_button(overlay_center, "СЛОВАРЬ")
+	_check(bgl != null, "glossary button present in help")
+	if bgl != null:
+		await _click_ctrl(bgl)
+		await _wait_frames(3)
+		_check(overlay_kind == "glossary", "glossary opened from help")
+		await _click_ctrl(_find_button(overlay_center, "ПОНЯТНО"))
+		await _wait_frames(3)
+		_check(overlay_kind == "", "glossary closed")
+	else:
+		await _click_ctrl(_find_button(overlay_center, "ПОНЯТНО"))
+		await _wait_frames(3)
+		_check(overlay_kind == "", "help closed")
+	# 2а. меню: звук, сохранение в слот и загрузка
+	var bm: Button = _find_button(self, "≡") if mobile else _find_button(self, "МЕНЮ")
+	_check(bm != null, "menu button exists")
+	if bm != null:
+		await _click_ctrl(bm)
+		await _wait_frames(3)
+		_check(overlay_kind == "menu", "menu opened")
+		var snd_before: bool = Sfx.enabled
+		var bsnd: Button = _find_button(overlay_center, "ЗВУК:")
+		_check(bsnd != null, "sound toggle present in menu")
+		if bsnd != null:
+			await _click_ctrl(bsnd)
+			await _wait_frames(3)
+			_check(Sfx.enabled != snd_before, "sound toggle flips sound state")
+			var bsnd2: Button = _find_button(overlay_center, "ЗВУК:")
+			if bsnd2 != null:
+				await _click_ctrl(bsnd2)
+				await _wait_frames(3)
+			_check(Sfx.enabled == snd_before, "sound state restored")
+		state.delete_save("slot3")
+		_show_menu()
+		await _wait_frames(3)
+		var save_btns: Array = []
+		_collect_buttons(overlay_center, "СОХРАНИТЬ", save_btns)
+		_check(save_btns.size() == 4, "menu has 4 save slots (%d)" % save_btns.size())
+		if save_btns.size() == 4:
+			await _click_ctrl(save_btns[3])
+			await _wait_frames(3)
+			var s3: Dictionary = state.slot_info("slot3")
+			_check(not s3.is_empty() and int(s3.day) == 1, "slot3 saved from menu")
+			var load_btns: Array = []
+			_collect_buttons(overlay_center, "ЗАГРУЗИТЬ", load_btns)
+			_check(not load_btns.is_empty(), "load button appears for saved slot")
+			if not load_btns.is_empty():
+				await _click_ctrl(load_btns[load_btns.size() - 1])
+				await _wait_frames(4)
+				_check(overlay_kind == "" and state.mode == "planning" and state.day == 1, "slot3 loaded from menu, planning view")
+				_check(state.plans.is_empty() and state.tutorial_step == 1, "loaded slot restores planning state")
+		state.delete_save("slot3")
+		if overlay_kind == "menu":
+			await _click_ctrl(_find_button(overlay_center, "ПРОДОЛЖИТЬ"))
+			await _wait_frames(3)
+	# 2б. титульный экран: «Продолжить» загружает автосохранение
+	_show_intro()
 	await _wait_frames(3)
-	_check(overlay_kind == "", "help closed")
+	var bauto: Button = _find_button(overlay_center, "ПРОДОЛЖИТЬ")
+	_check(bauto != null, "intro shows continue button when autosave exists")
+	if bauto != null:
+		await _click_ctrl(bauto)
+		await _wait_frames(4)
+	_check(state.mode == "planning" and overlay_kind == "" and current_view == "planning", "continue from intro loads autosave into planning")
 	# 3. создание пешего дозора
-	await _click_ctrl(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
+	await _click_panel(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
 	await _wait_frames(3)
 	_check(current_view == "editor" and editor.type == "foot", "editor opened with foot")
 	# клик по реке — должны получить отказ
@@ -2657,9 +3182,10 @@ func _run_uitest() -> void:
 			chosen_cmd = int(editor.commander_id)
 			_check(right_scroll.scroll_vertical == sv_before, "editor: scroll position kept after commander change")
 	# сохранить
-	await _click_ctrl(_find_button(right_footer, "СОХРАНИТЬ НАРЯД"))
+	await _click_panel(_find_button(right_footer, "СОХРАНИТЬ НАРЯД"))
 	await _wait_frames(4)
 	_check(current_view == "planning" and state.plans.size() == 1, "foot patrol saved")
+	_check(state.tutorial_step == 2, "tutorial advanced to step 2 after first patrol")
 	if state.plans.size() == 1:
 		_check(int(state.plans[0].commander_id) == chosen_cmd, "saved patrol led by chosen commander")
 	if current_view != "planning":
@@ -2669,22 +3195,23 @@ func _run_uitest() -> void:
 	if state.plans.size() > 0:
 		_check(state.plans[0].type == "foot" and state.plan_people_count(state.plans[0]) == 4, "foot patrol auto team of 4")
 	# 4. КПП: неверная точка, затем верная
-	await _click_ctrl(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
+	await _click_panel(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
 	await _wait_frames(2)
-	await _click_ctrl(_find_button(right_content, "КПП на дороге"))
+	await _click_panel(_find_button(right_content, "КПП на дороге"))
 	await _wait_frames(3)
 	_check(editor.type == "kpp", "switched to KPP")
 	await _click_map_tile(Vector2(5.0, 9.0))
 	_check(editor.points.is_empty() and str(editor.note) != "", "KPP rejected point away from road")
 	await _click_map_tile(Vector2(15.55, 6.1))
 	_check(editor.points.size() == 1, "KPP point accepted near road")
-	await _click_ctrl(_find_button(right_footer, "СОХРАНИТЬ НАРЯД"))
+	await _click_panel(_find_button(right_footer, "СОХРАНИТЬ НАРЯД"))
 	await _wait_frames(3)
 	_check(state.plans.size() == 2, "KPP saved")
+	_check(state.tutorial_step == 3, "tutorial advanced to step 3 after second patrol")
 	# 5. секрет
-	await _click_ctrl(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
+	await _click_panel(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
 	await _wait_frames(2)
-	await _click_ctrl(_find_button(right_content, "Секрет"))
+	await _click_panel(_find_button(right_content, "Секрет"))
 	await _wait_frames(3)
 	_check(editor.type == "secret", "switched to secret")
 	await _click_map_tile(Vector2(30.4, 7.0))
@@ -2703,9 +3230,9 @@ func _run_uitest() -> void:
 	await _wait_frames(3)
 	_check(state.plans.size() == 3, "secret saved")
 	# 6. лодочный дозор: клики по реке
-	await _click_ctrl(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
+	await _click_panel(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
 	await _wait_frames(2)
-	await _click_ctrl(_find_button(right_content, "Лодочный дозор"))
+	await _click_panel(_find_button(right_content, "Лодочный дозор"))
 	await _wait_frames(3)
 	_check(editor.type == "boat", "switched to boat")
 	await _click_map_tile(Vector2(6.0, 9.0))
@@ -2721,9 +3248,9 @@ func _run_uitest() -> void:
 		await _wait_frames(3)
 	_check(state.plans.size() == 4, "boat saved")
 	# 7. тревожная группа
-	await _click_ctrl(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
+	await _click_panel(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
 	await _wait_frames(2)
-	await _click_ctrl(_find_button(right_content, "Тревожная группа"))
+	await _click_panel(_find_button(right_content, "Тревожная группа"))
 	await _wait_frames(3)
 	_check(editor.type == "reserve", "switched to reserve")
 	save_btn = _find_button(right_footer, "СОХРАНИТЬ НАРЯД")
@@ -2780,15 +3307,18 @@ func _run_uitest() -> void:
 			await _click_ctrl(plus_btn)
 			await _wait_frames(4)
 		_check(is_equal_approx(float(editor.duration), dur_before + 60.0), "duration increased by 1 hour")
-		await _click_ctrl(_find_button(right_footer, "СОХРАНИТЬ НАРЯД"))
+		await _click_panel(_find_button(right_footer, "СОХРАНИТЬ НАРЯД"))
 		await _wait_frames(4)
 		_check(current_view == "planning" and state.plans.size() == 5, "edited patrol saved without duplicating")
 		var edited: Dictionary = state.plan_by_id(first_id)
 		_check(not edited.is_empty() and is_equal_approx(float(edited.duration), dur_before + 60.0), "edited patrol keeps id and new duration")
 	# 10. старт суток
-	await _click_ctrl(_find_button(right_footer, "НАЧАТЬ СУТКИ"))
+	await _click_panel(_find_button(right_footer, "НАЧАТЬ СУТКИ"))
 	await _wait_frames(4)
 	_check(state.mode == "execution" and current_view == "execution", "execution started")
+	_check(state.tutorial_step == 4, "tutorial at step 4 in execution")
+	var bskip2: Button = _find_button(exec_tutorial_box, "Пропустить") if mobile else _find_button(exec_tutorial_box, "ПРОПУСТИТЬ ОБУЧЕНИЕ")
+	_check(bskip2 != null, "tutorial hint shown during execution")
 	_check(state.speed > 0, "time is running after start")
 	state.speed = 0
 	_do_refresh()
@@ -2845,6 +3375,7 @@ func _run_uitest() -> void:
 	# 12. прогон суток с кликами по тревогам
 	var total_alerts := 0
 	var days_done := 0
+	var rewards_seen := 0
 	var all_ok := true
 	for day_idx in range(1, 13):
 		var guard := 0
@@ -2913,13 +3444,22 @@ func _run_uitest() -> void:
 		else:
 			await _click_ctrl(cont)
 			await _wait_frames(4)
+			if overlay_kind == "reward":
+				rewards_seen += 1
+				var breward: Button = _find_button(overlay_center, "ВЫБРАТЬ")
+				_check(breward != null, "reward choice button present after day %d" % day_idx)
+				if breward != null:
+					await _click_ctrl(breward)
+					await _wait_frames(4)
 			if state.mode != "planning" or overlay_kind != "":
 				all_ok = false
 				print("FAIL  transition to next day planning, day=", day_idx, " mode=", state.mode, " overlay=", overlay_kind)
 				break
+			if day_idx == 1:
+				_check(state.tutorial_step == -1, "tutorial finished after first day debrief")
 			days_done += 1
 			# на следующий день просто запускаем сутки без нарядов (проверка цикла)
-			await _click_ctrl(_find_button(right_footer, "НАЧАТЬ СУТКИ"))
+			await _click_panel(_find_button(right_footer, "НАЧАТЬ СУТКИ"))
 			await _wait_frames(3)
 			state.speed = 0
 			if state.mode != "execution":
@@ -2928,6 +3468,9 @@ func _run_uitest() -> void:
 				break
 	_check(all_ok and days_done == 11, "full 12-day campaign loop through UI (days advanced: %d)" % days_done)
 	_check(total_alerts > 0, "alert overlay was interacted with (%d alert views)" % total_alerts)
+	_check(all_ok and rewards_seen == 2, "rewards offered after days 4 and 8 (%d)" % rewards_seen)
+	_check(state.upgrades.size() == 2, "two upgrades chosen during campaign (%d)" % state.upgrades.size())
+	_check(state.has_snow_cover(), "winter snow cover on day 12")
 	# 13. новая кампания с финального экрана
 	var bnew := _find_button(overlay_center, "НОВАЯ КАМПАНИЯ")
 	_check(bnew != null, "new campaign button present")
@@ -2935,5 +3478,13 @@ func _run_uitest() -> void:
 		await _click_ctrl(bnew)
 		await _wait_frames(4)
 		_check(state.mode == "planning" and state.day == 1 and overlay_kind == "", "new campaign restarts at day 1 planning")
+		_check(state.tutorial_step == 1 and state.upgrades.is_empty() and state.soldiers.size() == 21, "new campaign resets tutorial, upgrades and roster")
+		var bskip3: Button = _find_button(right_content, "Пропустить") if mobile else _find_button(right_content, "ПРОПУСТИТЬ ОБУЧЕНИЕ")
+		_check(bskip3 != null, "tutorial panel shown again in new campaign")
+		if bskip3 != null:
+			await _click_ctrl(bskip3)
+			await _wait_frames(3)
+			_check(state.tutorial_step == -1, "tutorial skip button hides the tutorial")
+			_check(_find_button(right_content, "Пропустить") == null and _find_button(right_content, "ПРОПУСТИТЬ ОБУЧЕНИЕ") == null, "tutorial panel removed after skip")
 	print("UITEST DONE")
 	get_tree().quit()

@@ -8,6 +8,9 @@ const NIGHT_START := 840.0       # 20:00
 const ROUTE_POINT_MAX := 6
 
 const DAY_COUNTS := [1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4]
+const SAVE_VERSION := 3
+const SAVE_DIR := "user://saves"
+const SAVE_SLOTS := ["auto", "slot1", "slot2", "slot3"]
 
 var map: MapData
 var rng := RandomNumberGenerator.new()
@@ -46,6 +49,37 @@ var start_rating_today: float = 50.0
 var order_failed: bool = false
 var pause_pending: bool = false
 
+# --- прогрессия и улучшения заставы
+var upgrades: Array = []
+var pending_reward: bool = false
+var reward_options: Array = []
+var rewards_given: int = 0
+var tutorial_step: int = 0          # 1..5 — активный шаг обучения; -1 — обучение пройдено/пропущено
+# --- события суток
+var events_today: Array = []        # [{"id": "...", "kind": "good/warn/bad", "text": "..."}]
+var inspection_pending: bool = false
+var inspection_time: float = 390.0
+var inspection_done: bool = false
+var disabled_sensor: int = -1
+var uaz_ready_t: float = 0.0
+var boat_ready_t: float = 0.0
+
+
+func has_upgrade(key: String) -> bool:
+	return upgrades.has(key)
+
+
+func night_vis_factor() -> float:
+	return 0.80 if has_upgrade("night_vision") else 0.68
+
+
+func boat_speed() -> float:
+	return MapData.BOAT_SPEED * (1.2 if has_upgrade("boat_motor") else 1.0)
+
+
+func has_snow_cover() -> bool:
+	return weather == "snow" or day >= 9
+
 
 func _init(map_data: MapData = null) -> void:
 	map = map_data if map_data != null else MapData.new()
@@ -71,6 +105,12 @@ func start_campaign(seed_val: int = -1) -> void:
 		s.fatigue = rng.randf_range(5.0, 22.0)
 	stats = _empty_stats()
 	next_plan_id = 1
+	upgrades = []
+	pending_reward = false
+	reward_options = []
+	rewards_given = 0
+	tutorial_step = 1
+	events_today = []
 	setup_day()
 	mode = "planning"
 
@@ -94,7 +134,18 @@ func setup_day() -> void:
 	next_msg_id = 1
 	start_rating_today = rating
 	day_stats = _empty_stats()
+	events_today = []
+	inspection_pending = false
+	inspection_time = 390.0
+	inspection_done = false
+	disabled_sensor = -1
+	uaz_ready_t = 0.0
+	boat_ready_t = 0.0
 	_build_weather()
+	# раненые и больные выздоравливают (с «фельдшером» — вдвое быстрее)
+	if day > 1:
+		_recover_soldiers()
+	_generate_events()
 	_generate_day()
 	log_msg("День %d. %s. Погода: %s." % [day, GameData.date_text(day), weather_info().name], "info")
 
@@ -104,14 +155,93 @@ func _build_weather() -> void:
 		weather = "clear"
 		return
 	var roll: float = rng.randf()
-	if roll < 0.36:
-		weather = "clear"
-	elif roll < 0.66:
-		weather = "cloudy"
-	elif roll < 0.86:
-		weather = "rain"
+	if day <= 4:
+		# ранняя осень: дожди и туманы, без снега
+		if roll < 0.36:
+			weather = "clear"
+		elif roll < 0.66:
+			weather = "cloudy"
+		elif roll < 0.86:
+			weather = "rain"
+		else:
+			weather = "fog"
+	elif day <= 8:
+		# поздняя осень: возможен первый снег
+		if roll < 0.30:
+			weather = "clear"
+		elif roll < 0.55:
+			weather = "cloudy"
+		elif roll < 0.70:
+			weather = "rain"
+		elif roll < 0.82:
+			weather = "fog"
+		else:
+			weather = "snow"
 	else:
-		weather = "fog"
+		# зима: снежный покров, снегопады и морозные ясные дни
+		if roll < 0.28:
+			weather = "clear"
+		elif roll < 0.48:
+			weather = "cloudy"
+		elif roll < 0.86:
+			weather = "snow"
+		else:
+			weather = "fog"
+
+
+func _recover_soldiers() -> void:
+	var step: int = 2 if has_upgrade("medical") else 1
+	for s in soldiers:
+		if s.status == "wounded":
+			s.wound_days = int(s.wound_days) - step
+			if int(s.wound_days) <= 0:
+				s.wound_days = 0
+				s.status = "ok"
+				events_today.append({"kind": "good", "text": "Вернулся в строй: %s." % soldier_name(int(s.id), false)})
+
+
+func _generate_events() -> void:
+	if day <= 1:
+		return
+	var cands: Array = []
+	if rng.randf() < 0.22:
+		cands.append("sick")
+	if day >= 3 and rng.randf() < 0.30:
+		cands.append("inspection")
+	if day >= 2 and rng.randf() < 0.26:
+		cands.append("sensor")
+	if day >= 3 and rng.randf() < 0.26:
+		cands.append("repair")
+	while cands.size() > 2:
+		cands.pop_back()
+	for cid in cands:
+		match str(cid):
+			"sick":
+				var pool: Array = []
+				for s in soldiers:
+					if s.status == "ok" and not s.commander:
+						pool.append(s)
+				if pool.is_empty():
+					continue
+				var s2: Dictionary = pool[rng.randi_range(0, pool.size() - 1)]
+				s2.status = "wounded"
+				s2.wound_days = rng.randi_range(1, 2)
+				events_today.append({"kind": "bad", "text": "Заболел %s — выбыл на %d сут." % [soldier_name(int(s2.id), false), int(s2.wound_days)]})
+			"inspection":
+				inspection_pending = true
+				inspection_done = false
+				events_today.append({"kind": "warn", "text": "В 12:30 комендатура проверит службу: если вне заставы будут нести службу не менее двух нарядов — +5 к оценке, иначе −5."})
+			"sensor":
+				var sidx: int = rng.randi_range(0, MapData.SENSORS_X.size() - 1)
+				disabled_sensor = sidx
+				events_today.append({"kind": "bad", "text": "Неисправен сигнализационный комплекс С-%d (сектор №%d): сегодня он не сработает." % [sidx + 1, sidx + 1]})
+			"repair":
+				if rng.randf() < 0.55:
+					uaz_ready_t = 360.0 if rng.randf() < 0.6 else 420.0
+					events_today.append({"kind": "warn", "text": "УАЗ в ремонте до %s — до этого времени тревожная группа выезжает пешком." % clock_str(uaz_ready_t)})
+				else:
+					boat_ready_t = 480.0 if rng.randf() < 0.6 else 600.0
+					events_today.append({"kind": "warn", "text": "Моторная лодка в ремонте до %s — лодочный дозор может выйти не раньше этого времени." % clock_str(boat_ready_t)})
 
 
 func _pick_weighted(weights: Dictionary) -> String:
@@ -225,10 +355,16 @@ func _generate_day() -> void:
 	var fa_count: int = 0
 	if day > 1:
 		fa_count = 1
-		if weather in ["rain", "fog"] or day >= 7:
+		if weather in ["rain", "fog", "snow"] or day >= 7:
 			fa_count = 2
+	var enabled_sensors: Array = []
+	for si in range(MapData.SENSORS_X.size()):
+		if si != disabled_sensor:
+			enabled_sensors.append(si)
 	for i in range(fa_count):
-		false_alarm_schedule.append({"t": rng.randf_range(45.0, 1395.0), "sensor": rng.randi_range(0, 3), "fired": false})
+		if enabled_sensors.is_empty():
+			break
+		false_alarm_schedule.append({"t": rng.randf_range(45.0, 1395.0), "sensor": int(enabled_sensors[rng.randi_range(0, enabled_sensors.size() - 1)]), "fired": false})
 	_make_brief()
 
 
@@ -676,7 +812,7 @@ func compute_route_info(type: String, points: Array) -> Dictionary:
 				total_len += absf(s_cur - s_prev)
 				s_prev = s_cur
 			res.path = bpath
-			res.raid_time = total_len / MapData.BOAT_SPEED
+			res.raid_time = total_len / boat_speed()
 		"secret", "kpp":
 			if points.size() >= 1 and _valid_ground_point(points[0]):
 				res.path = map.find_path(MapData.OUTPOST, points[0], "foot")
@@ -834,6 +970,9 @@ func compute_plan_draft(type: String, points: Array, start: float, duration: flo
 				elif type == "foot" and not is_reachable_point(pt):
 					errs.append("Точка маршрута за рекой недоступна для пешего наряда — выберите место на нашем берегу.")
 					break
+	# лодка на ремонте (событие дня) — смену можно начинать только после ремонта
+	if type == "boat" and start < boat_ready_t - 0.01:
+		errs.append("Моторная лодка в ремонте до %s — начните смену позже." % clock_str(boat_ready_t))
 	# проверка существования тревожной группы
 	if type == "reserve":
 		for p in plans:
@@ -1029,6 +1168,11 @@ func start_day() -> void:
 	add_msg_only("Сутки начались. Застава приступила к охране участка.")
 	add_msg_only("Погода: %s. %s" % [weather_info().name, weather_info().hint])
 	add_msg_only("Приказ дня: сектор №%d на особом контроле." % priority_sector)
+	for e in events_today:
+		var k: String = str(e.get("kind", "warn"))
+		if k not in ["warn", "bad", "good", "info", "alarm", "muted"]:
+			k = "warn"
+		add_msg_only("Событие дня: " + str(e.text), k)
 
 
 func add_msg_only(text: String, kind: String = "info") -> void:
@@ -1048,6 +1192,7 @@ func advance(dt: float) -> void:
 		return
 	_spawn_due()
 	_start_due_plans()
+	_check_events()
 	_update_fatigue(dt)
 	_update_violators(dt)
 	_update_plans(dt)
@@ -1056,6 +1201,30 @@ func advance(dt: float) -> void:
 	_check_encounters()
 	if day_time >= DAY_LEN:
 		_finish_day()
+
+
+func _check_events() -> void:
+	if inspection_pending and not inspection_done and day_time >= inspection_time:
+		_run_inspection()
+
+
+func _run_inspection() -> void:
+	inspection_done = true
+	var cnt: int = 0
+	for p in plans:
+		if p.type == "reserve":
+			continue
+		if not p.active or p.finished:
+			continue
+		if p.state in ["route", "route_to_post", "post", "manual", "pursuit", "search"]:
+			cnt += 1
+	var cnt_txt: String = GameData.plural(cnt, "наряд", "наряда", "нарядов")
+	if cnt >= 2:
+		_apply_points(5, "Инспекция комендатуры пройдена: на участке %s (+5)" % cnt_txt)
+		log_msg("Инспекция комендатуры: на участке несут службу %s — замечаний нет (+5 к оценке)." % cnt_txt, "good")
+	else:
+		_apply_points(-5, "Инспекция комендатуры: на участке всего %s (−5)" % cnt_txt)
+		log_msg("Инспекция комендатуры: на участке всего %s — служба организована плохо (−5 к оценке)." % cnt_txt, "bad")
 
 
 func _spawn_due() -> void:
@@ -1154,10 +1323,11 @@ func _duty_rate(p: Dictionary) -> float:
 
 func _update_fatigue(dt: float) -> void:
 	var h: float = dt / 60.0
+	var rest_rate: float = -3.75 if has_upgrade("better_food") else -3.0
 	for s in soldiers:
 		if s.status != "ok":
 			continue
-		var rate: float = -3.0
+		var rate: float = rest_rate
 		for p in plans:
 			if not p.active or p.finished:
 				continue
@@ -1171,7 +1341,8 @@ func _update_fatigue(dt: float) -> void:
 
 
 func _plan_ground_mode(p: Dictionary) -> String:
-	return "uaz" if p.type == "reserve" and p.driver else "foot"
+	# пока УАЗ в ремонте (событие дня), тревожная группа выдвигается пешком
+	return "uaz" if p.type == "reserve" and p.driver and day_time >= uaz_ready_t else "foot"
 
 
 func _plan_speed_at(p: Dictionary, pos: Vector2, mode: String) -> float:
@@ -1231,7 +1402,7 @@ func _foot_route_arrive(p: Dictionary) -> void:
 
 func _move_boat_route(p: Dictionary, dt: float) -> void:
 	var diff: float = float(p.boat_target_s) - float(p.boat_s)
-	var step: float = MapData.BOAT_SPEED * dt
+	var step: float = boat_speed() * dt
 	if absf(diff) <= step:
 		p.boat_s = p.boat_target_s
 		p.pos = map.river_pos(float(p.boat_s))
@@ -1252,7 +1423,7 @@ func _move_boat_route(p: Dictionary, dt: float) -> void:
 
 func _move_boat_manual(p: Dictionary, dt: float) -> void:
 	var diff: float = float(p.boat_target_s) - float(p.boat_s)
-	var step: float = MapData.BOAT_SPEED * dt
+	var step: float = boat_speed() * dt
 	if absf(diff) <= step:
 		p.boat_s = p.boat_target_s
 	else:
@@ -1544,7 +1715,7 @@ func dispatch_plan(pid: int, alert: Dictionary) -> bool:
 
 func _eta_estimate(p: Dictionary, pos: Vector2) -> float:
 	if p.type == "boat":
-		return absf(map.river_project(pos) - float(p.boat_s)) / MapData.BOAT_SPEED
+		return absf(map.river_project(pos) - float(p.boat_s)) / boat_speed()
 	if p.type == "reserve":
 		if p.driver:
 			return (p.pos as Vector2).distance_to(pos) / 0.33 + 2.0
@@ -1749,7 +1920,7 @@ func _on_cross_ksp(v: Dictionary) -> void:
 		if d < best_d:
 			best_d = d
 			best_s = i
-	if best_s >= 0 and best_d <= MapData.SENSOR_RADIUS:
+	if best_s >= 0 and best_s != disabled_sensor and best_d <= MapData.SENSOR_RADIUS:
 		var prob: float = 0.88
 		if v.type in ["lone", "armed"]:
 			prob = 0.72
@@ -1991,7 +2162,7 @@ func _detect_radius(p: Dictionary, v: Dictionary) -> float:
 		base = 2.0
 	var r: float = base * float(_TERRAIN_VIS[map.terrain_at(v.pos)])
 	if is_night():
-		r *= 0.68
+		r *= night_vis_factor()
 	r *= float(weather_info().vis)
 	r *= (0.72 + 0.07 * _plan_avg_att(p))
 	r *= (1.0 - 0.30 * _plan_avg_fatigue(p) / 100.0)
@@ -2306,6 +2477,9 @@ func _finish_day() -> void:
 		"weather": weather_info().name, "date": GameData.date_text(day),
 		"stats": day_stats.duplicate(true),
 	}
+	# награда командования после 4-х и 8-х суток
+	if day in GameData.REWARD_DAYS:
+		_roll_reward()
 	mode = "debrief"
 	speed = 0
 	pause_pending = true
@@ -2314,6 +2488,8 @@ func _finish_day() -> void:
 func end_day_continue() -> void:
 	if mode != "debrief":
 		return
+	if pending_reward:
+		return   # сначала выберите улучшение заставы
 	if day >= GameData.DAYS:
 		mode = "end"
 		return
@@ -2324,3 +2500,188 @@ func end_day_continue() -> void:
 
 func order_done_total() -> int:
 	return int(stats.get("order_done_days", 0))
+
+
+# ================================================================ прогрессия: награды командования
+
+func _roll_reward() -> void:
+	if pending_reward:
+		return
+	var avail: Array = []
+	for k in GameData.UPGRADE_ORDER:
+		if not upgrades.has(k):
+			avail.append(k)
+	if avail.is_empty():
+		return
+	# перемешиваем и предлагаем два варианта на выбор
+	for i in range(avail.size() - 1, 0, -1):
+		var j: int = rng.randi_range(0, i)
+		var tmp = avail[i]
+		avail[i] = avail[j]
+		avail[j] = tmp
+	reward_options = []
+	var n: int = mini(2, avail.size())
+	for i in range(n):
+		reward_options.append(avail[i])
+	pending_reward = true
+
+
+func apply_upgrade(key: String) -> void:
+	pending_reward = false
+	reward_options = []
+	if key == "" or not GameData.UPGRADES.has(key) or upgrades.has(key):
+		return
+	upgrades.append(key)
+	rewards_given += 1
+	if key == "second_dog" and soldier(22).is_empty():
+		soldiers.append(GameData.make_second_kinolog())
+
+
+# ================================================================ сохранение и загрузка
+
+func _slot_path(slot: String) -> String:
+	return "%s/%s.sav" % [SAVE_DIR, slot]
+
+
+func _snapshot() -> Dictionary:
+	return {
+		"version": SAVE_VERSION, "saved_at": Time.get_datetime_string_from_system(false, true),
+		"day": day, "rating": rating, "mode": mode, "day_time": day_time, "weather": weather,
+		"priority_sector": priority_sector, "order_text": order_text, "hint_text": hint_text,
+		"hint_reliable": hint_reliable, "hint_sector": hint_sector, "hint_period": hint_period, "hint_type": hint_type,
+		"soldiers": soldiers.duplicate(true), "plans": plans.duplicate(true), "next_plan_id": next_plan_id,
+		"violators": violators.duplicate(true), "alerts": alerts.duplicate(true), "next_alert_id": next_alert_id,
+		"messages": messages.duplicate(true), "next_msg_id": next_msg_id, "traces": traces.duplicate(true),
+		"false_alarm_schedule": false_alarm_schedule.duplicate(true),
+		"day_events": day_events.duplicate(true), "day_results": day_results.duplicate(true),
+		"day_summary": day_summary.duplicate(true), "day_stats": day_stats.duplicate(true),
+		"stats": stats.duplicate(true), "start_rating_today": start_rating_today, "order_failed": order_failed,
+		"upgrades": upgrades.duplicate(), "pending_reward": pending_reward, "reward_options": reward_options.duplicate(),
+		"rewards_given": rewards_given, "tutorial_step": tutorial_step,
+		"events_today": events_today.duplicate(true), "inspection_pending": inspection_pending,
+		"inspection_time": inspection_time, "inspection_done": inspection_done,
+		"disabled_sensor": disabled_sensor, "uaz_ready_t": uaz_ready_t, "boat_ready_t": boat_ready_t,
+		"rng_state": str(rng.state),
+	}
+
+
+func _restore_snapshot(d: Dictionary) -> void:
+	day = int(d.get("day", 1))
+	rating = float(d.get("rating", 50.0))
+	mode = str(d.get("mode", "planning"))
+	day_time = float(d.get("day_time", 0.0))
+	weather = str(d.get("weather", "clear"))
+	priority_sector = int(d.get("priority_sector", 2))
+	order_text = str(d.get("order_text", ""))
+	hint_text = str(d.get("hint_text", ""))
+	hint_reliable = bool(d.get("hint_reliable", true))
+	hint_sector = int(d.get("hint_sector", 2))
+	hint_period = str(d.get("hint_period", "day"))
+	hint_type = str(d.get("hint_type", "contraband"))
+	soldiers = d.get("soldiers", []).duplicate(true)
+	plans = d.get("plans", []).duplicate(true)
+	next_plan_id = int(d.get("next_plan_id", 1))
+	violators = d.get("violators", []).duplicate(true)
+	alerts = d.get("alerts", []).duplicate(true)
+	next_alert_id = int(d.get("next_alert_id", 1))
+	messages = d.get("messages", []).duplicate(true)
+	next_msg_id = int(d.get("next_msg_id", 1))
+	traces = d.get("traces", []).duplicate(true)
+	false_alarm_schedule = d.get("false_alarm_schedule", []).duplicate(true)
+	day_events = d.get("day_events", []).duplicate(true)
+	day_results = d.get("day_results", []).duplicate(true)
+	day_summary = d.get("day_summary", {}).duplicate(true)
+	day_stats = d.get("day_stats", _empty_stats()).duplicate(true)
+	stats = d.get("stats", _empty_stats()).duplicate(true)
+	start_rating_today = float(d.get("start_rating_today", rating))
+	order_failed = bool(d.get("order_failed", false))
+	upgrades = d.get("upgrades", []).duplicate()
+	pending_reward = bool(d.get("pending_reward", false))
+	reward_options = d.get("reward_options", []).duplicate()
+	rewards_given = int(d.get("rewards_given", 0))
+	tutorial_step = int(d.get("tutorial_step", -1))
+	events_today = d.get("events_today", []).duplicate(true)
+	inspection_pending = bool(d.get("inspection_pending", false))
+	inspection_time = float(d.get("inspection_time", 390.0))
+	inspection_done = bool(d.get("inspection_done", false))
+	disabled_sensor = int(d.get("disabled_sensor", -1))
+	uaz_ready_t = float(d.get("uaz_ready_t", 0.0))
+	boat_ready_t = float(d.get("boat_ready_t", 0.0))
+	speed = 0
+	pause_pending = false
+	# состояние ГПСЧ восстанавливаем, чтобы сутки после загрузки шли так же, как без загрузки
+	rng.seed = 1
+	rng.state = int(str(d.get("rng_state", "0")))
+
+
+func save_game(slot: String = "auto") -> bool:
+	if not slot in SAVE_SLOTS:
+		return false
+	if mode not in ["planning", "execution", "debrief"]:
+		return false
+	if not DirAccess.dir_exists_absolute(SAVE_DIR):
+		DirAccess.make_dir_recursive_absolute(SAVE_DIR)
+	var f: FileAccess = FileAccess.open(_slot_path(slot), FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_var(_snapshot())
+	f.close()
+	return true
+
+
+func load_game(slot: String = "auto") -> bool:
+	if not slot in SAVE_SLOTS:
+		return false
+	var path: String = _slot_path(slot)
+	if not FileAccess.file_exists(path):
+		return false
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return false
+	var data = f.get_var()
+	f.close()
+	if typeof(data) != TYPE_DICTIONARY:
+		return false
+	if int(data.get("version", 0)) != SAVE_VERSION:
+		return false
+	_restore_snapshot(data)
+	return true
+
+
+func slot_info(slot: String = "auto") -> Dictionary:
+	if not slot in SAVE_SLOTS:
+		return {}
+	var path: String = _slot_path(slot)
+	if not FileAccess.file_exists(path):
+		return {}
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return {}
+	var data = f.get_var()
+	f.close()
+	if typeof(data) != TYPE_DICTIONARY or int(data.get("version", 0)) != SAVE_VERSION:
+		return {}
+	var md: String = str(data.get("mode", "planning"))
+	var mtext: String = "планирование"
+	if md == "execution":
+		mtext = "ход суток, %s" % clock_str(float(data.get("day_time", 0.0)))
+	elif md == "debrief":
+		mtext = "разбор суток"
+	var dday: int = int(data.get("day", 1))
+	return {"slot": slot, "day": dday, "rating": float(data.get("rating", 50.0)), "date": GameData.date_text(dday),
+		"mode": md, "mode_text": mtext, "saved_at": str(data.get("saved_at", "")), "tutorial": int(data.get("tutorial_step", -1))}
+
+
+func delete_save(slot: String) -> void:
+	if not slot in SAVE_SLOTS:
+		return
+	var path: String = _slot_path(slot)
+	if FileAccess.file_exists(path):
+		var dir: DirAccess = DirAccess.open(SAVE_DIR)
+		if dir != null:
+			dir.remove("%s.sav" % slot)
+
+
+func clear_all_saves() -> void:
+	for slot in SAVE_SLOTS:
+		delete_save(slot)

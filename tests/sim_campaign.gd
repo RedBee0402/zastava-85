@@ -71,6 +71,8 @@ func _initialize() -> void:
 					st_lines.append("%s(%s,%d)" % [so.surname, so.status, so.wound_days])
 			if st_lines.size() > 0:
 				print("      casualties: ", ", ".join(st_lines))
+		if st.pending_reward and not st.reward_options.is_empty():
+			st.apply_upgrade(str(st.reward_options[0]))
 		st.end_day_continue()
 	var bt: Array = []
 	for k in by_type.keys():

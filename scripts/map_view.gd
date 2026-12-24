@@ -36,6 +36,7 @@ var _anim: float = 0.0
 var _redraw_t: float = 0.0
 var _compact: bool = false
 var _tok_r: float = 11.0
+var _snow: bool = false
 
 
 func _ready() -> void:
@@ -182,6 +183,7 @@ func _draw() -> void:
 	if state == null:
 		return
 	_layout()
+	_snow = state.has_snow_cover()
 	_token_pos.clear()
 	# фон-подложка и рамка карты
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.86, 0.815, 0.69, 1.0), true)
@@ -204,9 +206,49 @@ func _draw() -> void:
 	_draw_violators()
 	if not editor.is_empty():
 		_draw_editor_preview()
+	_draw_weather_fx(full)
 	_draw_hover(full)
 	# рамка поверх
 	draw_rect(full, Color(0.20, 0.17, 0.10, 1.0), false, 2.0)
+
+
+## Погодные эффекты на карте: дождь, снег, туман.
+func _draw_weather_fx(full: Rect2) -> void:
+	if state == null or state.mode == "intro" or state.mode == "end":
+		return
+	var w: String = state.weather
+	if w not in ["rain", "snow", "fog"]:
+		return
+	var r := full.grow(-1.0)
+	if w == "rain":
+		for i in range(64):
+			var bx: float = _h(i, 1, 900)
+			var ph: float = _h(i, 2, 900)
+			var sp: float = 1.0 + _h(i, 3, 900) * 0.8
+			var prog: float = fposmod(ph + _anim * sp, 1.0)
+			var x: float = r.position.x + fposmod(bx * r.size.x + prog * _tp * 1.2, r.size.x)
+			var y: float = r.position.y + prog * (r.size.y + 16.0) - 8.0
+			draw_line(Vector2(x, y), Vector2(x - _tp * 0.2, y + _tp * 0.55), Color(0.20, 0.31, 0.44, 0.36), maxf(1.0, _tp * 0.045), true)
+	elif w == "snow":
+		for i in range(60):
+			var bx2: float = _h(i, 11, 901)
+			var ph2: float = _h(i, 12, 901)
+			var sp2: float = 0.10 + _h(i, 13, 901) * 0.10
+			var prog2: float = fposmod(ph2 + _anim * sp2, 1.0)
+			var x2: float = r.position.x + fposmod(bx2 * r.size.x + sin(_anim * 1.3 + ph2 * 20.0) * _tp * 0.3, r.size.x)
+			var y2: float = r.position.y + prog2 * r.size.y
+			var rad: float = 1.6 + _h(i, 14, 901) * 1.9
+			# тень-подложка, чтобы снежинки читались и на светлом снежном покрове
+			draw_circle(Vector2(x2 + 0.9, y2 + 1.0), rad, Color(0.50, 0.61, 0.76, 0.30))
+			draw_circle(Vector2(x2, y2), rad, Color(1.0, 1.0, 1.0, 0.95))
+	else:
+		# туман: медленно плывущие полупрозрачные полосы
+		var span: float = r.size.x + 120.0
+		for i in range(6):
+			var cx0: float = _h(i, 21, 902) * span
+			var cx: float = r.position.x + fposmod(cx0 + _anim * (3.0 + float(i) * 1.3), span) - 60.0
+			var cy: float = r.position.y + (0.12 + 0.16 * float(i)) * r.size.y
+			draw_circle(Vector2(cx, cy), r.size.x * 0.24, Color(0.94, 0.95, 0.96, 0.11))
 
 
 func _draw_terrain(full: Rect2) -> void:
@@ -228,6 +270,9 @@ func _draw_terrain(full: Rect2) -> void:
 				_:
 					col = MAP_BASE
 			col = Color(col.r + j, col.g + j, col.b + j, 1.0)
+			# зимой (снежный покров) палитра местности светлеет
+			if _snow:
+				col = col.lerp(Color(0.93, 0.945, 0.935, 1.0), 0.58)
 			draw_rect(r, col, true)
 			_draw_tile_glyphs(x, y, t)
 	# лёгкое затемнение сопредельной стороны
@@ -245,19 +290,21 @@ func _draw_tile_glyphs(x: int, y: int, t: int) -> void:
 			if _h(x, y, 317) < 0.3 and not _compact:
 				_tree(c + Vector2((_h(x, y, 318) - 0.5) * 0.75, (_h(x, y, 319) - 0.5) * 0.75) * _tp)
 		MapData.Terrain.SWAMP:
+			var sw_col: Color = C_SWAMP_DARK.lerp(Color(0.58, 0.68, 0.76, 1.0), 0.45 if _snow else 0.0)
 			for k in range(3):
 				var off: Vector2 = Vector2((_h(x, y, 320 + k) - 0.5) * 0.5, (float(k) - 1.0) * 0.24 + (_h(x, y, 330 + k) - 0.5) * 0.1) * _tp
 				var ln: float = (0.16 + 0.12 * _h(x, y, 340 + k)) * _tp
-				draw_line(c + off - Vector2(ln, 0), c + off + Vector2(ln, 0), C_SWAMP_DARK, 1.6, true)
-				draw_line(c + off + Vector2(-ln * 0.4, 0), c + off + Vector2(-ln * 0.55, -3.0), C_SWAMP_DARK, 1.2, true)
+				draw_line(c + off - Vector2(ln, 0), c + off + Vector2(ln, 0), sw_col, 1.6, true)
+				draw_line(c + off + Vector2(-ln * 0.4, 0), c + off + Vector2(-ln * 0.55, -3.0), sw_col, 1.2, true)
 		MapData.Terrain.HILLS:
 			var base := c + Vector2(0.0, 0.12 * _tp)
-			draw_arc(base, _tp * 0.36, PI * 1.08, PI * 1.92, 10, C_HILL_LINE, 1.5, true)
-			draw_arc(base + Vector2(0.04 * _tp, 0.05 * _tp), _tp * 0.22, PI * 1.08, PI * 1.92, 8, C_HILL_LINE, 1.3, true)
+			var hl: Color = C_HILL_LINE.lerp(Color(0.52, 0.58, 0.68, 0.7), 0.45 if _snow else 0.0)
+			draw_arc(base, _tp * 0.36, PI * 1.08, PI * 1.92, 10, hl, 1.5, true)
+			draw_arc(base + Vector2(0.04 * _tp, 0.05 * _tp), _tp * 0.22, PI * 1.08, PI * 1.92, 8, hl, 1.3, true)
 			if _h(x, y, 351) < 0.35:
-				draw_arc(base + Vector2(-0.18 * _tp, 0.16 * _tp), _tp * 0.2, PI * 1.05, PI * 1.9, 6, Color(C_HILL_LINE.r, C_HILL_LINE.g, C_HILL_LINE.b, 0.4), 1.1, true)
+				draw_arc(base + Vector2(-0.18 * _tp, 0.16 * _tp), _tp * 0.2, PI * 1.05, PI * 1.9, 6, Color(hl.r, hl.g, hl.b, 0.4), 1.1, true)
 		MapData.Terrain.FIELD:
-			if _h(x, y, 361) > 0.72:
+			if _h(x, y, 361) > 0.72 and not _snow:
 				var p: Vector2 = c + Vector2((_h(x, y, 362) - 0.5) * 0.5, (_h(x, y, 363) - 0.5) * 0.5) * _tp
 				for k in range(3):
 					draw_line(p + Vector2(float(k - 1) * 3.2, 0), p + Vector2(float(k - 1) * 3.2 - 1.5, -3.2), Color(0.42, 0.45, 0.27, 0.5), 1.0, true)
@@ -265,8 +312,13 @@ func _draw_tile_glyphs(x: int, y: int, t: int) -> void:
 
 func _tree(p: Vector2) -> void:
 	draw_line(p + Vector2(0, _tp * 0.04), p + Vector2(0, _tp * 0.16), Color(0.34, 0.27, 0.16, 0.8), 1.4, true)
-	draw_circle(p, _tp * 0.115, Color(C_FOREST_DARK.r, C_FOREST_DARK.g, C_FOREST_DARK.b, 0.85))
-	draw_arc(p, _tp * 0.115, PI, TAU, 8, Color(0.25, 0.33, 0.19, 0.6), 1.0, true)
+	var crown: Color = C_FOREST_DARK
+	var rim: Color = Color(0.25, 0.33, 0.19, 0.6)
+	if _snow:
+		crown = C_FOREST_DARK.lerp(Color(0.82, 0.88, 0.90, 1.0), 0.45)
+		rim = Color(0.97, 0.98, 1.0, 0.75)
+	draw_circle(p, _tp * 0.115, Color(crown.r, crown.g, crown.b, 0.85))
+	draw_arc(p, _tp * 0.115, PI, TAU, 8, rim, 1.0, true)
 
 
 func _clip_poly_px(poly: Array, rect: Rect2) -> PackedVector2Array:
@@ -293,13 +345,21 @@ func _draw_river_and_roads() -> void:
 	var rp: PackedVector2Array = _clip_poly_px(map.river, river_clip)
 	var bank: float = _tp * 1.62
 	var water: float = _tp * 1.18
-	draw_polyline(rp, Color(0.36, 0.50, 0.56, 1.0), bank, true)
+	var c_bank := Color(0.36, 0.50, 0.56, 1.0)
+	var c_water := Color(0.50, 0.67, 0.74, 1.0)
+	var c_hl := Color(0.74, 0.85, 0.88, 0.5)
+	if _snow:
+		# зимой река светлее, у берегов — ледяная кромка
+		c_bank = Color(0.58, 0.69, 0.77, 1.0)
+		c_water = Color(0.77, 0.87, 0.92, 1.0)
+		c_hl = Color(0.97, 0.99, 1.0, 0.6)
+	draw_polyline(rp, c_bank, bank, true)
 	for p in rp:
-		draw_circle(p, bank * 0.5, Color(0.36, 0.50, 0.56, 1.0))
-	draw_polyline(rp, Color(0.50, 0.67, 0.74, 1.0), water, true)
+		draw_circle(p, bank * 0.5, c_bank)
+	draw_polyline(rp, c_water, water, true)
 	for p in rp:
-		draw_circle(p, water * 0.5, Color(0.50, 0.67, 0.74, 1.0))
-	draw_polyline(rp, Color(0.74, 0.85, 0.88, 0.5), _tp * 0.16, true)
+		draw_circle(p, water * 0.5, c_water)
+	draw_polyline(rp, c_hl, _tp * 0.16, true)
 	# тракт (тоже обрезан по рамке)
 	var main_clip := map_rect.grow_individual(0.0, -_tp * 0.2, 0.0, -_tp * 0.2)
 	var main: PackedVector2Array = _clip_poly_px(map.road_main, main_clip)
@@ -309,13 +369,18 @@ func _draw_river_and_roads() -> void:
 
 
 func _draw_road_poly(pts: PackedVector2Array, w_case: float, w_in: float) -> void:
-	draw_polyline(pts, C_ROAD_CASE, w_case, true)
+	var cc: Color = C_ROAD_CASE
+	var ci: Color = C_ROAD_IN
+	if _snow:
+		cc = C_ROAD_CASE.lerp(Color(0.52, 0.54, 0.60, 1.0), 0.5)
+		ci = C_ROAD_IN.lerp(Color(0.90, 0.91, 0.93, 1.0), 0.65)
+	draw_polyline(pts, cc, w_case, true)
 	for p in pts:
-		draw_circle(p, w_case * 0.5, C_ROAD_CASE)
+		draw_circle(p, w_case * 0.5, cc)
 	if w_in > 0.0:
-		draw_polyline(pts, C_ROAD_IN, w_in, true)
+		draw_polyline(pts, ci, w_in, true)
 		for p in pts:
-			draw_circle(p, w_in * 0.5, C_ROAD_IN)
+			draw_circle(p, w_in * 0.5, ci)
 
 
 func _draw_border_zone(full: Rect2) -> void:
@@ -419,15 +484,23 @@ func _draw_sensors() -> void:
 		var p: Vector2 = to_px(Vector2(float(MapData.SENSORS_X[i]), MapData.KSP_Y + 0.26))
 		var s: float = maxf(8.0, _tp * 0.55) if _compact else maxf(11.0, _tp * 0.38)
 		var r := Rect2(p - Vector2(s, s) * 0.5, Vector2(s, s))
-		draw_rect(r, Ui.C_GREEN, true)
+		var is_off: bool = int(state.disabled_sensor) == i
+		draw_rect(r, Color(0.45, 0.45, 0.43, 1.0) if is_off else Ui.C_GREEN, true)
 		draw_rect(r, Ui.C_CREAM, false, 1.4)
-		# антенна
-		draw_line(p + Vector2(s * 0.15, -s * 0.5), p + Vector2(s * 0.15, -s * 0.95), Ui.C_CREAM, 1.4, true)
-		draw_circle(p + Vector2(s * 0.15, -s * 0.98), 1.6, Ui.C_GOLD)
-		if _compact:
-			_text_center(p + Vector2(0.0, s * 0.95 + 4.0), "С%d" % (i + 1), 8, Color(0.16, 0.12, 0.06, 0.95), Ui.font_mono)
+		if is_off:
+			# неисправный датчик (событие дня): серый квадрат с красным крестом
+			var kr: float = s * 0.42
+			draw_line(p + Vector2(-kr, -kr), p + Vector2(kr, kr), Color(0.80, 0.22, 0.15, 0.95), 2.0, true)
+			draw_line(p + Vector2(-kr, kr), p + Vector2(kr, -kr), Color(0.80, 0.22, 0.15, 0.95), 2.0, true)
 		else:
-			_text_center(p + Vector2(0.0, s * 0.95 + 5.0), "С-%d" % (i + 1), maxi(9, int(_tp * 0.3)), Color(0.16, 0.12, 0.06, 0.95), Ui.font_mono)
+			# антенна
+			draw_line(p + Vector2(s * 0.15, -s * 0.5), p + Vector2(s * 0.15, -s * 0.95), Ui.C_CREAM, 1.4, true)
+			draw_circle(p + Vector2(s * 0.15, -s * 0.98), 1.6, Ui.C_GOLD)
+		var lcol: Color = Color(0.55, 0.16, 0.11, 0.95) if is_off else Color(0.16, 0.12, 0.06, 0.95)
+		if _compact:
+			_text_center(p + Vector2(0.0, s * 0.95 + 4.0), "С%d" % (i + 1), 8, lcol, Ui.font_mono)
+		else:
+			_text_center(p + Vector2(0.0, s * 0.95 + 5.0), "С-%d" % (i + 1), maxi(9, int(_tp * 0.3)), lcol, Ui.font_mono)
 
 
 func _draw_decor(full: Rect2) -> void:
@@ -589,7 +662,7 @@ func _ring_radius_exec(p: Dictionary) -> float:
 		base = 2.0
 	var r: float = base * float(state._TERRAIN_VIS[map.terrain_at(p.pos)])
 	if state.is_night():
-		r *= 0.68
+		r *= state.night_vis_factor()
 	r *= float(state.weather_info().vis)
 	r *= (0.72 + 0.07 * state._plan_avg_att(p))
 	r *= (1.0 - 0.30 * state._plan_avg_fatigue(p) / 100.0)
