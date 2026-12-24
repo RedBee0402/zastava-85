@@ -1,0 +1,2326 @@
+class_name GameState
+extends RefCounted
+## Состояние кампании и вся логика игры «Застава-85».
+## Режимы: intro -> planning -> execution -> debrief -> ... -> end
+
+const DAY_LEN := 1440.0          # сутки от 06:00 до 06:00, в игровых минутах
+const NIGHT_START := 840.0       # 20:00
+const ROUTE_POINT_MAX := 6
+
+const DAY_COUNTS := [1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4]
+
+var map: MapData
+var rng := RandomNumberGenerator.new()
+
+var mode: String = "intro"
+var speed: int = 0
+var day: int = 1
+var rating: float = 50.0
+var day_time: float = 0.0
+var weather: String = "clear"
+var priority_sector: int = 2
+var order_text: String = ""
+var hint_text: String = ""
+var hint_reliable: bool = true
+var hint_sector: int = 2
+var hint_period: String = "day"
+var hint_type: String = "contraband"
+
+var soldiers: Array = []
+var plans: Array = []
+var next_plan_id: int = 1
+var violators: Array = []
+var alerts: Array = []
+var next_alert_id: int = 1
+var messages: Array = []
+var next_msg_id: int = 1
+var traces: Array = []
+var false_alarm_schedule: Array = []
+
+var day_events: Array = []
+var day_results: Array = []
+var day_summary: Dictionary = {}
+var day_stats: Dictionary = {}
+var stats: Dictionary = {}
+var start_rating_today: float = 50.0
+var order_failed: bool = false
+var pause_pending: bool = false
+
+
+func _init(map_data: MapData = null) -> void:
+	map = map_data if map_data != null else MapData.new()
+
+
+# ================================================================ кампания и сутки
+
+func _empty_stats() -> Dictionary:
+	return {"detained": 0, "escaped": 0, "false_searches": 0, "wounded": 0, "killed": 0,
+		"contraband_rub": 0, "drugs_kg": 0.0, "fish_kg": 0.0, "armed": 0, "order_done_days": 0}
+
+
+func start_campaign(seed_val: int = -1) -> void:
+	if seed_val >= 0:
+		rng.seed = seed_val
+	else:
+		rng.randomize()
+	day = 1
+	rating = 50.0
+	speed = 0
+	soldiers = GameData.make_roster()
+	for s in soldiers:
+		s.fatigue = rng.randf_range(5.0, 22.0)
+	stats = _empty_stats()
+	next_plan_id = 1
+	setup_day()
+	mode = "planning"
+
+
+func setup_day() -> void:
+	day_time = 0.0
+	speed = 0
+	plans = []
+	violators = []
+	alerts = []
+	messages = []
+	traces = []
+	false_alarm_schedule = []
+	day_events = []
+	day_results = []
+	day_summary = {}
+	order_failed = false
+	pause_pending = false
+	next_plan_id = 1
+	next_alert_id = 1
+	next_msg_id = 1
+	start_rating_today = rating
+	day_stats = _empty_stats()
+	_build_weather()
+	_generate_day()
+	log_msg("День %d. %s. Погода: %s." % [day, GameData.date_text(day), weather_info().name], "info")
+
+
+func _build_weather() -> void:
+	if day == 1:
+		weather = "clear"
+		return
+	var roll: float = rng.randf()
+	if roll < 0.36:
+		weather = "clear"
+	elif roll < 0.66:
+		weather = "cloudy"
+	elif roll < 0.86:
+		weather = "rain"
+	else:
+		weather = "fog"
+
+
+func _pick_weighted(weights: Dictionary) -> String:
+	var total: float = 0.0
+	for k in weights.keys():
+		total += float(weights[k])
+	var roll: float = rng.randf() * total
+	for k in weights.keys():
+		roll -= float(weights[k])
+		if roll <= 0.0:
+			return k
+	return weights.keys()[0]
+
+
+func _pick_type(is_night: bool, used: Dictionary, day_no: int) -> String:
+	var w := {}
+	if is_night:
+		if int(used.get("poachers", 0)) < 1:
+			w["poachers"] = 2.6
+		w["lone"] = 1.8
+		w["drugs"] = 1.6
+		w["contraband"] = 1.0
+		if day_no >= 6 and int(used.get("armed", 0)) < 1:
+			w["armed"] = 0.6
+		if day_no >= 3 and int(used.get("decoy", 0)) < 1:
+			w["decoy"] = 1.0
+	else:
+		w["contraband"] = 2.6
+		w["drugs"] = 2.2
+		w["lone"] = 1.8
+		if day_no >= 3 and int(used.get("decoy", 0)) < 1:
+			w["decoy"] = 1.1
+	return _pick_weighted(w)
+
+
+func _gen_time_for(type: String, period: String) -> float:
+	var t: float = 0.0
+	if type == "poachers":
+		t = rng.randf_range(930.0, 1080.0)
+	elif type == "armed":
+		t = rng.randf_range(1020.0, 1260.0)
+	elif period == "day":
+		t = rng.randf_range(60.0, 780.0)
+	else:
+		t = rng.randf_range(900.0, 1275.0)
+	return round(t / 5.0) * 5.0
+
+
+func _generate_day() -> void:
+	var count: int = int(DAY_COUNTS[clampi(day - 1, 0, DAY_COUNTS.size() - 1)])
+	var slots: Array = []   # [type, period]
+	var used := {"poachers": 0, "armed": 0, "decoy": 0}
+	if day == 1:
+		slots = [["contraband", "day"]]
+	elif day == 2:
+		slots = [[_pick_type(false, used, day), "day"], ["poachers", "night"]]
+	else:
+		var night_n: int = count / 2
+		var day_n: int = count - night_n
+		for i in range(night_n):
+			var tn: String = _pick_type(true, used, day)
+			used[tn] = int(used.get(tn, 0)) + 1
+			slots.append([tn, "night"])
+		for i in range(day_n):
+			var td: String = _pick_type(false, used, day)
+			used[td] = int(used.get(td, 0)) + 1
+			slots.append([td, "day"])
+		if day in [7, 11] and int(used.get("armed", 0)) == 0:
+			# заменяем первый ночной слот на вооружённую группу
+			for i in range(slots.size()):
+				if slots[i][1] == "night":
+					used[slots[i][0]] = maxi(0, int(used.get(slots[i][0], 0)) - 1)
+					slots[i] = ["armed", "night"]
+					used["armed"] = 1
+					break
+	# реальные нарушения
+	var reals: Array = []
+	var decoy_periods: Array = []
+	for slot in slots:
+		var t: String = slot[0]
+		var period: String = slot[1]
+		if t == "decoy":
+			decoy_periods.append(period)
+			continue
+		var sector: int = 4 if t == "poachers" else rng.randi_range(1, 4)
+		var tm: float = _gen_time_for(t, period)
+		reals.append({"type": t, "sector": sector, "time": tm, "period": period})
+	# отвлекающие группы привязываем к реальным нарушениям
+	for dp in decoy_periods:
+		if reals.is_empty():
+			continue
+		var partner: Dictionary = reals[rng.randi_range(0, reals.size() - 1)]
+		var secs: Array = []
+		for s in range(1, 5):
+			if s != int(partner.sector):
+				secs.append(s)
+		var dsec: int = secs[rng.randi_range(0, secs.size() - 1)]
+		var tm2: float = clampf(float(partner.time) + rng.randf_range(-75.0, 75.0), 60.0, 1320.0)
+		if partner.period == "day":
+			tm2 = clampf(tm2, 60.0, 780.0)
+		else:
+			tm2 = clampf(tm2, 900.0, 1290.0)
+		tm2 = round(tm2 / 5.0) * 5.0
+		reals.append({"type": "decoy", "sector": dsec, "time": tm2, "period": partner.period})
+	reals.sort_custom(func(a, b): return float(a.time) < float(b.time))
+	for spec in reals:
+		var v: Dictionary = _make_violator(spec)
+		v.id = violators.size() + 1
+		violators.append(v)
+	# ложные срабатывания датчиков
+	var fa_count: int = 0
+	if day > 1:
+		fa_count = 1
+		if weather in ["rain", "fog"] or day >= 7:
+			fa_count = 2
+	for i in range(fa_count):
+		false_alarm_schedule.append({"t": rng.randf_range(45.0, 1395.0), "sensor": rng.randi_range(0, 3), "fired": false})
+	_make_brief()
+
+
+func _compute_trace_pts(path: Array) -> Array:
+	var out: Array = []
+	var acc: float = 0.0
+	var cross_acc: float = -1.0
+	for i in range(path.size() - 1):
+		var a: Vector2 = path[i]
+		var b: Vector2 = path[i + 1]
+		if cross_acc < 0.0 and a.y < MapData.KSP_Y and b.y >= MapData.KSP_Y:
+			var f: float = (MapData.KSP_Y - a.y) / maxf(b.y - a.y, 0.0001)
+			cross_acc = acc + a.distance_to(b) * f
+		acc += a.distance_to(b)
+	if cross_acc < 0.0:
+		return out
+	var total_len: float = acc
+	var next_mark: float = cross_acc + 2.0
+	while next_mark < total_len - 0.8:
+		var run: float = 0.0
+		for i in range(path.size() - 1):
+			var a2: Vector2 = path[i]
+			var b2: Vector2 = path[i + 1]
+			var d: float = a2.distance_to(b2)
+			if run + d >= next_mark and d > 0.0001:
+				var f2: float = (next_mark - run) / d
+				out.append({"pt": a2.lerp(b2, f2), "dist": next_mark})
+				break
+			run += d
+		next_mark += 2.3
+	return out
+
+
+func _path_progress(path: Array, path_i: int, pos: Vector2) -> float:
+	if path.is_empty():
+		return 0.0
+	var total: float = 0.0
+	var limit: int = clampi(path_i - 1, 0, path.size() - 1)
+	for i in range(limit):
+		total += (path[i] as Vector2).distance_to(path[i + 1])
+	if limit < path.size():
+		total += (path[limit] as Vector2).distance_to(pos)
+	return total
+
+
+func _make_violator(spec: Dictionary) -> Dictionary:
+	var type: String = spec.type
+	var tinfo: Dictionary = GameData.VIOLATORS[type]
+	var v := {
+		"id": 0, "type": type, "name": tinfo.name, "short": tinfo.short,
+		"sector": int(spec.sector), "spawn_time": float(spec.time), "period": spec.period,
+		"state": "pending", "pos": Vector2.ZERO, "spawn_pos": Vector2.ZERO, "goal_pos": Vector2.ZERO,
+		"plan_path": [], "path": [], "path_i": 0,
+		"crossed": false, "cross_pos": Vector2.ZERO, "spotted": false, "rush": false,
+		"trace_pts": [], "trace_next": 0,
+		"boat_s": 0.0, "loot_s": 0.0, "dir": 1, "dwell_until": 0.0,
+		"result": "", "result_text": "", "points": 0, "caught_by": "", "caught_t": -1.0,
+		"loot_rub": 0, "loot_kg": 0.0, "description": tinfo.see,
+	}
+	if type == "poachers":
+		v.spawn_pos = map.river_pos(map.river_len - 0.25)
+		v.boat_s = map.river_len - 0.25
+		v.loot_s = map.river_project(Vector2(28.15, 8.9))
+		v.goal_pos = map.river_pos(v.loot_s)
+		v.pos = v.spawn_pos
+		return v
+	var x: float = float(int(spec.sector) - 1) * 8.0 + rng.randf_range(1.6, 6.4)
+	# Правый берег реки отрезан: нарушители выходят только на нашем берегу,
+	# западнее русла (у реки на востоке участка русло проходит около x = 28).
+	x = clampf(x, 0.8, 27.3)
+	var spawn := Vector2(x, 0.35)
+	var goal := Vector2.ZERO
+	match type:
+		"lone":
+			goal = Vector2(clampf(x + rng.randf_range(-5.0, 5.0), 9.0, 24.0), 19.4)
+		"contraband":
+			goal = MapData.VILLAGE + Vector2(rng.randf_range(-0.55, 0.55), rng.randf_range(-0.5, 0.5))
+		"drugs":
+			goal = Vector2(18.2, 10.2) + Vector2(rng.randf_range(-0.35, 0.35), rng.randf_range(-0.35, 0.35))
+		"armed":
+			goal = Vector2(9.3, 12.2) + Vector2(rng.randf_range(-0.3, 0.3), rng.randf_range(-0.3, 0.3))
+		"decoy":
+			goal = Vector2(clampf(x + rng.randf_range(-1.0, 1.0), 1.5, 25.5), MapData.KSP_Y + 2.3)
+		_:
+			goal = Vector2(x, 10.0)
+	# Подбираем точку выхода так, чтобы она была на суше и до цели вёл сухопутный путь.
+	# Прямая линия через реку в качестве запасного маршрута не используется.
+	var path: Array = []
+	for attempt in range(12):
+		spawn = Vector2(clampf(x - 0.3 * float(attempt), 0.8, 27.3), 0.35)
+		if not map.is_land(spawn):
+			continue
+		path = map.find_path(spawn, goal, "foot")
+		if not path.is_empty():
+			break
+	if path.is_empty():
+		# крайний случай (не должен возникать): выходим с суши в центре сектора
+		x = clampf(float(int(spec.sector) - 1) * 8.0 + 4.0, 1.0, 26.5)
+		spawn = Vector2(x, 0.35)
+		goal = Vector2(clampf(goal.x, 1.0, 27.0), clampf(goal.y, 2.6, 19.5))
+		if type == "decoy":
+			goal = Vector2(clampf(spawn.x, 1.5, 25.5), MapData.KSP_Y + 2.3)
+		path = map.find_path(spawn, goal, "foot")
+		if path.is_empty():
+			path = [spawn, Vector2(spawn.x, spawn.y + 1.0)]
+	v.spawn_pos = spawn
+	v.pos = spawn
+	v.plan_path = path
+	v.goal_pos = path[path.size() - 1]
+	v.trace_pts = _compute_trace_pts(path)
+	return v
+
+
+func _make_brief() -> void:
+	var real_vs: Array = []
+	for v in violators:
+		if v.type != "decoy":
+			real_vs.append(v)
+	if real_vs.is_empty():
+		real_vs = violators.duplicate()
+	var focus: Dictionary = real_vs[0]
+	if day > 2:
+		focus = real_vs[rng.randi_range(0, real_vs.size() - 1)]
+	var truthful: bool = day <= 2 or rng.randf() < 0.72
+	var hs: int = int(focus.sector)
+	var hp: String = focus.period
+	var ht: String = focus.type
+	if not truthful:
+		hs = rng.randi_range(1, 4)
+		if hs == int(focus.sector):
+			hs = (hs % 4) + 1
+		hp = "night" if focus.period == "night" else "day"
+		var pool: Array = GameData.INTEL_NIGHT_TYPES.duplicate()
+		if hp == "night" and day >= 6:
+			pool.append("armed")
+		var cands: Array = []
+		for tt in pool:
+			if tt == "poachers" and hs != 4:
+				continue
+			cands.append(tt)
+		ht = cands[rng.randi_range(0, cands.size() - 1)]
+	if hp == "night" and ht == "poachers":
+		hs = 4
+	hint_sector = hs
+	hint_period = hp
+	hint_type = ht
+	var period_txt: String = "днём" if hp == "day" else "в тёмное время суток"
+	var tinfo: Dictionary = GameData.VIOLATORS[ht]
+	hint_text = "По данным разведки, %s ожидается: %s. Сектор №%d." % [period_txt, tinfo.intel, hs]
+	var conf: String = "средняя"
+	if day <= 2:
+		conf = "высокая"
+	elif not truthful:
+		conf = "низкая"
+	hint_text += " Достоверность сведений: %s." % conf
+	hint_reliable = truthful
+	if day == 1 or rng.randf() < 0.6:
+		priority_sector = int(focus.sector)
+	else:
+		priority_sector = rng.randi_range(1, 4)
+	order_text = "Не допустить прорыва нарушителей и перемещения ценностей через участок. Особое внимание — сектор №%d." % priority_sector
+
+
+# ================================================================ время, погода
+
+func clock_minutes(t: float = -1.0) -> int:
+	if t < 0.0:
+		t = day_time
+	return (360 + int(floor(t + 0.0001))) % 1440
+
+
+func clock_str(t: float = -1.0) -> String:
+	var m: int = clock_minutes(t)
+	return "%02d:%02d" % [m / 60, m % 60]
+
+
+func is_night(t: float = -1.0) -> bool:
+	if t < 0.0:
+		t = day_time
+	return t >= NIGHT_START
+
+
+func weather_info() -> Dictionary:
+	return GameData.WEATHER[weather]
+
+
+func log_msg(text: String, kind: String = "info") -> void:
+	messages.append({"id": next_msg_id, "t": day_time, "clock": clock_str(), "text": text, "kind": kind})
+	next_msg_id += 1
+	if messages.size() > 220:
+		messages.pop_front()
+
+
+# ================================================================ личный состав
+
+func soldier(id: int) -> Dictionary:
+	for s in soldiers:
+		if int(s.id) == id:
+			return s
+	return {}
+
+
+func soldier_name(id: int, with_rank: bool = true) -> String:
+	var s: Dictionary = soldier(id)
+	if s.is_empty():
+		return "—"
+	if with_rank:
+		return "%s %s" % [s.rank_short, s.surname]
+	return "%s %s" % [s.surname, s.initials]
+
+
+func soldier_short(id: int) -> String:
+	var s: Dictionary = soldier(id)
+	if s.is_empty():
+		return "—"
+	return "%s %s" % [s.rank_short, s.surname]
+
+
+func _plan_avg_fatigue(p: Dictionary) -> float:
+	var total: float = 0.0
+	var n: int = 0
+	var ids: Array = []
+	if int(p.commander_id) >= 0:
+		ids.append(int(p.commander_id))
+	for sid in p.member_ids:
+		ids.append(int(sid))
+	for sid in ids:
+		var s: Dictionary = soldier(sid)
+		if not s.is_empty() and s.status == "ok":
+			total += float(s.fatigue)
+			n += 1
+	if n == 0:
+		return 0.0
+	return total / float(n)
+
+
+func _plan_avg_att(p: Dictionary) -> float:
+	var total: float = 0.0
+	var n: int = 0
+	var ids: Array = []
+	if int(p.commander_id) >= 0:
+		ids.append(int(p.commander_id))
+	for sid in p.member_ids:
+		ids.append(int(sid))
+	for sid in ids:
+		var s: Dictionary = soldier(sid)
+		if not s.is_empty() and s.status == "ok":
+			total += float(s.att)
+			n += 1
+	if n == 0:
+		return 0.0
+	return total / float(n)
+
+
+func _plan_has_spec(p: Dictionary, spec: String) -> bool:
+	for sid in p.member_ids:
+		var s: Dictionary = soldier(int(sid))
+		if not s.is_empty() and s.spec == spec and s.status == "ok":
+			return true
+	return false
+
+
+func _plan_power(p: Dictionary) -> float:
+	var total: float = 0.0
+	var n: int = 0
+	var ids: Array = []
+	if int(p.commander_id) >= 0:
+		ids.append(int(p.commander_id))
+	for sid in p.member_ids:
+		ids.append(int(sid))
+	for sid in ids:
+		var s: Dictionary = soldier(int(sid))
+		if s.is_empty() or s.status != "ok":
+			continue
+		total += 1.0 + float(s.combat) * 0.45 + float(s.exp) * 0.15
+		n += 1
+	if n == 0:
+		return 0.5
+	total *= (1.0 - 0.35 * _plan_avg_fatigue(p) / 100.0)
+	if p.dog:
+		total += 0.7
+	if _plan_has_spec(p, "пулемётчик"):
+		total += 0.8
+	if _plan_has_spec(p, "снайпер"):
+		total += 0.6
+	return maxf(total, 0.5)
+
+
+func is_soldier_busy(sid: int, ws: float, we: float, exclude_id: int = -1) -> bool:
+	for p in plans:
+		if int(p.id) == exclude_id:
+			continue
+		if int(p.commander_id) != sid and not p.member_ids.has(sid):
+			continue
+		if ws < float(p.busy_end) - 0.01 and float(p.busy_start) < we - 0.01:
+			return true
+	return false
+
+
+func free_commanders(ws: float, we: float, exclude_id: int = -1) -> Array:
+	var out: Array = []
+	for s in soldiers:
+		if not s.commander or s.status != "ok":
+			continue
+		if is_soldier_busy(int(s.id), ws, we, exclude_id):
+			continue
+		out.append(s)
+	out.sort_custom(func(a, b):
+		if absf(float(a.fatigue) - float(b.fatigue)) > 1.0:
+			return float(a.fatigue) < float(b.fatigue)
+		return (int(a.exp) + int(a.att)) > (int(b.exp) + int(b.att)))
+	return out
+
+
+func soldier_busy_plan(sid: int, exclude_id: int = -1) -> Dictionary:
+	for p in plans:
+		if int(p.id) == exclude_id:
+			continue
+		if int(p.commander_id) == sid or p.member_ids.has(sid):
+			return p
+	return {}
+
+
+# ================================================================ планирование нарядов
+
+func _valid_ground_point(pt: Vector2) -> bool:
+	return pt.x >= 0.35 and pt.x <= 31.65 and pt.y >= 2.45 and pt.y <= 19.65 and map.is_land(pt)
+
+
+func _valid_boat_point(pt: Vector2) -> bool:
+	return pt.x >= 0.35 and pt.x <= 31.65 and pt.y >= 2.3 and pt.y <= 19.75 and map.dist_to_river(pt) < 1.0
+
+
+## Можно ли пешему наряду дойти до точки от заставы (правый берег реки отрезан).
+func is_reachable_point(pt: Vector2) -> bool:
+	if not _valid_ground_point(pt):
+		return false
+	return not map.find_path(MapData.OUTPOST, pt, "foot").is_empty()
+
+
+func _uniq(arr: Array) -> Array:
+	var out: Array = []
+	for x in arr:
+		if not out.has(x):
+			out.append(x)
+	return out
+
+
+func plan_by_id(pid: int) -> Dictionary:
+	for p in plans:
+		if int(p.id) == pid:
+			return p
+	return {}
+
+
+func violator_by_id(vid: int) -> Dictionary:
+	for v in violators:
+		if int(v.id) == vid:
+			return v
+	return {}
+
+
+func alert_by_id(aid: int) -> Dictionary:
+	for a in alerts:
+		if int(a.id) == aid:
+			return a
+	return {}
+
+
+func compute_timing(type: String, points: Array, start: float, duration: float) -> Dictionary:
+	var r := {"errs": [], "travel_out": 0.0, "travel_back": 0.0,
+		"work_start": start, "service_end": start + duration, "busy_start": start, "busy_end": start + duration}
+	if type == "reserve":
+		r.work_start = 0.0
+		r.service_end = DAY_LEN
+		r.busy_start = 0.0
+		r.busy_end = DAY_LEN
+		return r
+	if type in ["secret", "kpp"]:
+		if points.size() >= 1 and _valid_ground_point(points[0]):
+			var path: Array = map.find_path(MapData.OUTPOST, points[0], "foot")
+			if path.is_empty():
+				# правый берег реки отрезан: наряд не сможет занять позицию
+				r.errs.append("Позиция за рекой недоступна — выберите место на нашем берегу.")
+			else:
+				# запас 2% + 2 мин компенсирует усталость бойцов: наряд занимает позицию вовремя
+				var tt: float = map.foot_est_time(path) * 1.02 + 2.0
+				r.travel_out = tt
+				r.travel_back = tt
+				r.work_start = start - tt
+				r.busy_start = r.work_start
+				r.service_end = start + duration
+				r.busy_end = r.service_end + tt
+		if r.work_start < -0.01:
+			r.errs.append("Наряд не успевает занять позицию к %s — сдвиньте начало смены позже." % clock_str(start))
+		if r.busy_end > DAY_LEN + 0.01:
+			r.errs.append("Наряд не успевает вернуться на заставу до 06:00.")
+		if start + duration > DAY_LEN + 0.01:
+			r.errs.append("Смена должна закончиться до 06:00.")
+	else:
+		if start + duration > DAY_LEN + 0.01:
+			r.errs.append("Смена должна закончиться до 06:00.")
+	return r
+
+
+func compute_route_info(type: String, points: Array) -> Dictionary:
+	var res := {"path": [], "raid_time": 0.0, "unreachable": false}
+	match type:
+		"foot":
+			if points.is_empty():
+				return res
+			var path: Array = []
+			var prev: Vector2 = MapData.OUTPOST
+			for pt in points:
+				var leg: Array = map.find_path(prev, pt, "foot")
+				if leg.is_empty():
+					# никаких прямых линий через реку: маршрут обрывается, помечаем недоступность
+					res.unreachable = true
+					break
+				if path.is_empty():
+					path.append_array(leg)
+				else:
+					for i in range(1, leg.size()):
+						path.append(leg[i])
+				prev = pt
+			res.path = path
+			res.raid_time = map.foot_est_time(path)
+		"boat":
+			if points.is_empty():
+				return res
+			if points.size() == 1:
+				res.path = [points[0]]
+				return res
+			var s_prev: float = map.river_project(points[0])
+			var bpath: Array = []
+			var total_len: float = 0.0
+			for i in range(1, points.size()):
+				var s_cur: float = map.river_project(points[i])
+				var pts: Array = map.river_path_points(s_prev, s_cur)
+				if bpath.is_empty():
+					bpath.append_array(pts)
+				else:
+					for k in range(1, pts.size()):
+						bpath.append(pts[k])
+				total_len += absf(s_cur - s_prev)
+				s_prev = s_cur
+			res.path = bpath
+			res.raid_time = total_len / MapData.BOAT_SPEED
+		"secret", "kpp":
+			if points.size() >= 1 and _valid_ground_point(points[0]):
+				res.path = map.find_path(MapData.OUTPOST, points[0], "foot")
+				res.raid_time = map.foot_est_time(res.path)
+		_:
+			pass
+	return res
+
+
+func _auto_team(type: String, timing: Dictionary, commander_id: int, exclude_id: int, warns: Array, errs: Array) -> Dictionary:
+	var tinfo: Dictionary = GameData.PATROL_TYPES[type]
+	var res := {"commander_id": -1, "member_ids": [], "dog": false, "driver": false, "motorist": false}
+	if timing.errs.size() > 0:
+		return res
+	var ws: float = float(timing.busy_start)
+	var we: float = float(timing.busy_end)
+	var cmd_cands: Array = free_commanders(ws, we, exclude_id)
+	var chosen_cmd: Dictionary = {}
+	if commander_id >= 0:
+		for s in cmd_cands:
+			if int(s.id) == commander_id:
+				chosen_cmd = s
+				break
+		if chosen_cmd.is_empty():
+			var cs: Dictionary = soldier(commander_id)
+			if cs.is_empty():
+				errs.append("Командир не найден.")
+			elif cs.status != "ok":
+				errs.append("Командир «%s» ранен или отсутствует." % soldier_short(commander_id))
+			else:
+				errs.append("Командир «%s» уже занят в это время." % soldier_short(commander_id))
+	else:
+		if cmd_cands.is_empty():
+			errs.append("Нет свободного командира (сержант или офицер) на это время.")
+		else:
+			chosen_cmd = cmd_cands[0]
+	if not chosen_cmd.is_empty():
+		res.commander_id = int(chosen_cmd.id)
+	# свободные бойцы
+	var avail: Array = []
+	for s in soldiers:
+		if s.commander or s.status != "ok":
+			continue
+		if is_soldier_busy(int(s.id), ws, we, exclude_id):
+			continue
+		avail.append(s)
+	var slots: int = int(tinfo.target) - 1
+	var picked: Array = []
+
+	var take_spec := func(spec: String, max_fatigue: float) -> Dictionary:
+		var best: Dictionary = {}
+		for s in avail:
+			if s.spec != spec or picked.has(s) or float(s.fatigue) > max_fatigue:
+				continue
+			if best.is_empty():
+				best = s
+			elif float(s.fatigue) < float(best.fatigue) - 1.0 or (absf(float(s.fatigue) - float(best.fatigue)) <= 1.0 and (int(s.att) + int(s.combat)) > (int(best.att) + int(best.combat))):
+				best = s
+		if not best.is_empty():
+			picked.append(best)
+		return best
+
+	if type == "boat":
+		if take_spec.call("моторист", 999.0).is_empty():
+			errs.append("Нет свободного моториста — лодочный дозор сформировать нельзя.")
+	var priority: Array = []
+	match type:
+		"foot":
+			priority = ["кинолог", "следопыт", "пулемётчик", "снайпер", "санитар"]
+		"secret":
+			priority = ["пулемётчик", "снайпер", "следопыт", "санитар"]
+		"kpp":
+			priority = ["пулемётчик", "снайпер", "санитар"]
+		"reserve":
+			priority = ["водитель", "пулемётчик", "снайпер", "санитар"]
+		"boat":
+			priority = ["пулемётчик", "снайпер", "санитар"]
+	for sp in priority:
+		if picked.size() >= slots:
+			break
+		var max_f: float = 999.0
+		# собаку и следопыта берём, только если они не вымотаны
+		if sp == "кинолог":
+			max_f = 55.0
+		elif sp == "следопыт":
+			max_f = 70.0
+		elif sp in ["пулемётчик", "снайпер", "санитар"]:
+			max_f = 75.0
+		take_spec.call(sp, max_f)
+	# добираем лучших по сумме качеств (с учётом усталости)
+	var rest: Array = []
+	for s in avail:
+		if picked.has(s):
+			continue
+		rest.append(s)
+	rest.sort_custom(func(a, b):
+		var sa: float = float(a.att) * 1.0 + float(a.combat) * 0.8 + float(a.fit) * 0.5 - float(a.fatigue) * 0.12
+		var sb2: float = float(b.att) * 1.0 + float(b.combat) * 0.8 + float(b.fit) * 0.5 - float(b.fatigue) * 0.12
+		return sa > sb2)
+	for s in rest:
+		if picked.size() >= slots:
+			break
+		picked.append(s)
+	var free_regulars: int = avail.size()
+	if picked.size() < int(tinfo.min) - 1:
+		errs.append("Не хватает свободных бойцов: нужно минимум %d чел. в наряд, свободно — %d." % [int(tinfo.min), free_regulars + (0 if chosen_cmd.is_empty() else 1)])
+	# проверка дубликатов (на случай, если picked взял больше слотов)
+	for s in picked:
+		res.member_ids.append(int(s.id))
+		if s.spec == "кинолог":
+			res.dog = true
+		elif s.spec == "водитель":
+			res.driver = true
+		elif s.spec == "моторист":
+			res.motorist = true
+	if type == "reserve" and not res.driver:
+		warns.append("Водитель занят или отсутствует — тревожная группа будет выдвигаться бегом.")
+	if type == "foot" and not res.dog:
+		pass
+	return res
+
+
+func compute_plan_draft(type: String, points: Array, start: float, duration: float, commander_id: int, exclude_id: int = -1) -> Dictionary:
+	var tinfo: Dictionary = GameData.PATROL_TYPES[type]
+	var errs: Array = []
+	var warns: Array = []
+	var timing: Dictionary = compute_timing(type, points, start, duration)
+	errs.append_array(timing.errs)
+	# проверка маршрута/точки
+	if type in ["secret", "kpp"]:
+		if points.size() != 1:
+			errs.append("Укажите точку на карте.")
+		else:
+			var pt: Vector2 = points[0]
+			if not _valid_ground_point(pt):
+				errs.append("Точка вне участка или на воде.")
+			elif type == "kpp" and map.dist_to_road(pt) > 0.95:
+				errs.append("КПП размещается только у дороги.")
+			elif not is_reachable_point(pt):
+				errs.append("Позиция за рекой недоступна — выберите место на нашем берегу.")
+	elif type in ["foot", "boat"]:
+		if points.is_empty():
+			errs.append("Задайте маршрут на карте.")
+		elif type == "boat" and points.size() < 2:
+			errs.append("Для лодочного дозора нужно минимум 2 точки на реке.")
+		else:
+			for pt in points:
+				if type == "boat":
+					if not _valid_boat_point(pt):
+						errs.append("Точка маршрута вне русла реки.")
+						break
+				elif not _valid_ground_point(pt):
+					errs.append("Точка маршрута вне участка или на воде.")
+					break
+				elif type == "foot" and not is_reachable_point(pt):
+					errs.append("Точка маршрута за рекой недоступна для пешего наряда — выберите место на нашем берегу.")
+					break
+	# проверка существования тревожной группы
+	if type == "reserve":
+		for p in plans:
+			if int(p.id) != exclude_id and p.type == "reserve":
+				errs.append("Тревожная группа на сутки может быть только одна.")
+				break
+	# протяжённость маршрута
+	var rinfo: Dictionary = {"path": [], "raid_time": 0.0, "unreachable": false}
+	if type in ["foot", "boat"] and not points.is_empty():
+		rinfo = compute_route_info(type, points)
+		var raid: float = float(rinfo.raid_time)
+		if type == "foot" and points.size() >= 1 and raid > 0.0 and not bool(rinfo.unreachable) and duration < raid + 10.0:
+			errs.append("Маршрут длиннее смены (%s) — сократите маршрут или увеличьте продолжительность." % GameData.hours_text(raid))
+		if type == "boat" and points.size() >= 2 and raid > 0.0 and duration < raid + 10.0:
+			errs.append("Маршрут по реке длиннее смены (%s) — сократите маршрут или увеличьте продолжительность." % GameData.hours_text(raid))
+	errs = _uniq(errs)
+	var team: Dictionary = _auto_team(type, timing, commander_id, exclude_id, warns, errs)
+	errs = _uniq(errs)
+	return {"errors": errs, "warnings": _uniq(warns), "timing": timing, "team": team, "route": rinfo, "cycle_time": float(rinfo.raid_time)}
+
+
+func _next_num_for_type(type: String, exclude_id: int) -> int:
+	var mx: int = 0
+	for p in plans:
+		if int(p.id) == exclude_id:
+			continue
+		if p.type == type:
+			mx = maxi(mx, int(p.get("num", 0)))
+	return mx + 1
+
+
+func _reset_plan_runtime(p: Dictionary) -> void:
+	p.active = false
+	p.finished = false
+	p.state = "scheduled"
+	p.pos = MapData.OUTPOST
+	p.path = []
+	p.path_i = 0
+	p.run_seq = []
+	p.run_idx = 1
+	p.run_dir = 1
+	p.boat_s = 0.0
+	p.boat_target_s = 0.0
+	p.target_vid = -1
+	p.pursuit_kind = ""
+	p.last_tgt = Vector2(-99, -99)
+	p.manual_target = Vector2.ZERO
+	p.manual_alert = -1
+	p.search_until = -1.0
+	p.search_center = Vector2.ZERO
+	p.stun_until = -1.0
+	p.finished_at = -1.0
+	p.commander_lost = false
+
+
+func save_plan(existing_id: int, type: String, points: Array, start: float, duration: float, commander_id: int) -> Dictionary:
+	var draft: Dictionary = compute_plan_draft(type, points, start, duration, commander_id, existing_id)
+	if draft.errors.size() > 0:
+		return draft
+	var timing: Dictionary = draft.timing
+	var team: Dictionary = draft.team
+	var p: Dictionary = {}
+	if existing_id >= 0:
+		p = plan_by_id(existing_id)
+		if p.is_empty():
+			return draft
+	else:
+		p = {}
+		p.id = next_plan_id
+		next_plan_id += 1
+	p.type = type
+	p.points = points.duplicate()
+	p.start = start
+	p.duration = duration
+	p.commander_id = int(team.commander_id)
+	p.member_ids = team.member_ids.duplicate()
+	p.dog = bool(team.dog)
+	p.driver = bool(team.driver)
+	p.motorist = bool(team.motorist)
+	p.work_start = float(timing.work_start)
+	p.service_end = float(timing.service_end)
+	p.busy_start = float(timing.busy_start)
+	p.busy_end = float(timing.busy_end)
+	p.travel_out = float(timing.travel_out)
+	p.travel_back = float(timing.travel_back)
+	p.cycle_time = float(draft.cycle_time)
+	if type == "reserve":
+		p.num = 0
+		p.label = "Тревожная группа"
+	else:
+		p.num = int(p.get("num", 0)) if existing_id >= 0 else _next_num_for_type(type, existing_id)
+		p.label = "%s №%d" % [GameData.PATROL_TYPES[type].short, int(p.num)]
+	_reset_plan_runtime(p)
+	if existing_id < 0:
+		plans.append(p)
+	log_msg("Наряд «%s» включён в план на сутки." % p.label, "muted")
+	return draft
+
+
+func delete_plan(pid: int) -> void:
+	for i in range(plans.size()):
+		if int(plans[i].id) == pid:
+			var lbl: String = plans[i].label
+			plans.remove_at(i)
+			log_msg("Наряд «%s» исключён из плана." % lbl, "muted")
+			return
+
+
+func plan_people(p: Dictionary) -> Array:
+	var ids: Array = []
+	if int(p.commander_id) >= 0:
+		ids.append(int(p.commander_id))
+	for sid in p.member_ids:
+		ids.append(int(sid))
+	return ids
+
+
+func plan_people_count(p: Dictionary) -> int:
+	return plan_people(p).size()
+
+
+func plan_brief(p: Dictionary) -> String:
+	var cmd: String = soldier_name(int(p.commander_id))
+	return "Командир: %s · %s" % [cmd, GameData.plural(plan_people_count(p), "человек", "человека", "человек")]
+
+
+func plan_time_text(p: Dictionary) -> String:
+	if p.type == "reserve":
+		return "дежурство с 06:00 до 06:00"
+	if p.type in ["secret", "kpp"]:
+		return "на позиции %s–%s · выход %s" % [clock_str(float(p.start)), clock_str(float(p.service_end)), clock_str(float(p.work_start))]
+	return "выход %s · смена до %s" % [clock_str(float(p.work_start)), clock_str(float(p.service_end))]
+
+
+func format_schedule(timing: Dictionary, type: String) -> String:
+	if type == "reserve":
+		return "Дежурство в расположении заставы с 06:00 до 06:00. Выезд — по вашему приказу."
+	var parts: Array = []
+	if type in ["secret", "kpp"]:
+		parts.append("Выход с заставы: %s" % clock_str(float(timing.work_start)))
+		parts.append("На позиции: %s–%s" % [clock_str(float(timing.work_start) + float(timing.travel_out)), clock_str(float(timing.service_end))])
+		parts.append("Возвращение: ~%s" % clock_str(float(timing.busy_end)))
+	else:
+		parts.append("Выход: %s" % clock_str(float(timing.work_start)))
+		parts.append("Окончание смены: %s" % clock_str(float(timing.service_end)))
+	return " · ".join(parts)
+
+
+# ================================================================ начало исполнения
+
+func start_day() -> void:
+	if mode != "planning":
+		return
+	mode = "execution"
+	day_time = 0.0
+	speed = 0
+	alerts = []
+	traces = []
+	messages = []
+	day_events = []
+	day_results = []
+	pause_pending = false
+	start_rating_today = rating
+	day_stats = _empty_stats()
+	order_failed = false
+	next_alert_id = 1
+	for p in plans:
+		_reset_plan_runtime(p)
+	for v in violators:
+		v.state = "pending"
+		v.path = []
+		v.path_i = 0
+		v.pos = v.spawn_pos
+		v.crossed = false
+		v.cross_pos = Vector2.ZERO
+		v.spotted = false
+		v.rush = false
+		v.trace_next = 0
+		v.dir = 1
+		v.result = ""
+		v.result_text = ""
+		v.points = 0
+		v.caught_by = ""
+		v.caught_t = -1.0
+		v.dwell_until = 0.0
+		v.loot_rub = 0
+		v.loot_kg = 0.0
+		if v.type == "poachers":
+			v.boat_s = map.river_len - 0.25
+			v.pos = map.river_pos(v.boat_s)
+	for fa in false_alarm_schedule:
+		fa.fired = false
+	add_msg_only("Сутки начались. Застава приступила к охране участка.")
+	add_msg_only("Погода: %s. %s" % [weather_info().name, weather_info().hint])
+	add_msg_only("Приказ дня: сектор №%d на особом контроле." % priority_sector)
+
+
+func add_msg_only(text: String, kind: String = "info") -> void:
+	messages.append({"id": next_msg_id, "t": day_time, "clock": clock_str(), "text": text, "kind": kind})
+	next_msg_id += 1
+
+
+func advance(dt: float) -> void:
+	if mode != "execution":
+		return
+	dt = clampf(dt, 0.0001, 1.0)
+	day_time += dt
+	if day_time >= DAY_LEN:
+		day_time = DAY_LEN
+		_spawn_due()
+		_finish_day()
+		return
+	_spawn_due()
+	_start_due_plans()
+	_update_fatigue(dt)
+	_update_violators(dt)
+	_update_plans(dt)
+	_sync_alerts()
+	_check_detection()
+	_check_encounters()
+	if day_time >= DAY_LEN:
+		_finish_day()
+
+
+func _spawn_due() -> void:
+	for fa in false_alarm_schedule:
+		if not fa.fired and day_time >= float(fa.t):
+			fa.fired = true
+			_raise_sensor_alert(int(fa.sensor), true)
+	for v in violators:
+		if v.state == "pending" and day_time >= float(v.spawn_time):
+			if v.type == "poachers":
+				v.state = "moving"
+				v.dir = 1
+				v.pos = map.river_pos(float(v.boat_s))
+			else:
+				v.state = "moving"
+				v.path = v.plan_path.duplicate()
+				v.path_i = 0
+				v.pos = v.spawn_pos
+
+
+func _start_due_plans() -> void:
+	for p in plans:
+		if p.state == "scheduled" and day_time >= float(p.work_start):
+			_begin_plan(p)
+
+
+func _begin_plan(p: Dictionary) -> void:
+	p.active = true
+	p.finished = false
+	p.pos = MapData.OUTPOST
+	log_msg("Наряд «%s» приступил к выполнению задачи." % p.label, "muted")
+	if p.type == "reserve":
+		p.state = "reserve_idle"
+		return
+	if p.type == "boat":
+		p.state = "route"
+		p.run_seq = p.points.duplicate()
+		p.boat_s = map.river_project(p.run_seq[0])
+		p.pos = map.river_pos(p.boat_s)
+		p.run_idx = 1
+		p.run_dir = 1
+		if p.run_seq.size() < 2:
+			p.run_idx = 0
+		p.boat_target_s = map.river_project(p.run_seq[p.run_idx])
+		return
+	if p.type == "foot":
+		p.state = "route"
+		p.run_seq = [MapData.OUTPOST]
+		for pt in p.points:
+			p.run_seq.append(pt)
+		p.run_idx = 1
+		p.run_dir = 1
+		p.path = map.find_path(p.pos, p.run_seq[1], "foot")
+		p.path_i = 0
+		if p.path.is_empty():
+			# защита от недостижимой точки (например, из-за реки): наряд не «зависает» на заставе
+			log_msg("Наряд «%s» не может выйти на маршрут: нет прохода к точке." % p.label, "bad")
+			_finish_plan(p, true)
+		return
+	p.state = "route_to_post"
+	p.path = map.find_path(MapData.OUTPOST, p.points[0], "foot")
+	p.path_i = 0
+	if p.path.is_empty():
+		log_msg("Наряд «%s» не может занять позицию: нет прохода к месту." % p.label, "bad")
+		_finish_plan(p, true)
+
+
+func _finish_plan(p: Dictionary, quiet: bool = false) -> void:
+	if p.finished:
+		return
+	var was_active: bool = p.active
+	p.finished = true
+	p.active = false
+	p.state = "finished"
+	p.finished_at = day_time
+	p.target_vid = -1
+	p.pursuit_kind = ""
+	if not quiet and was_active:
+		log_msg("Наряд «%s» завершил смену и убыл в расположение." % p.label, "muted")
+
+
+func _duty_rate(p: Dictionary) -> float:
+	match p.type:
+		"foot":
+			return 1.75
+		"secret":
+			return 1.0
+		"kpp":
+			return 1.1
+		"boat":
+			return 1.4
+		"reserve":
+			return 0.1 if p.state == "reserve_idle" else 1.6
+	return 1.0
+
+
+func _update_fatigue(dt: float) -> void:
+	var h: float = dt / 60.0
+	for s in soldiers:
+		if s.status != "ok":
+			continue
+		var rate: float = -3.0
+		for p in plans:
+			if not p.active or p.finished:
+				continue
+			if day_time < float(p.work_start) or day_time >= float(p.service_end):
+				continue
+			if int(p.commander_id) != int(s.id) and not p.member_ids.has(int(s.id)):
+				continue
+			rate = _duty_rate(p)
+			break
+		s.fatigue = clampf(float(s.fatigue) + rate * h, 0.0, 100.0)
+
+
+func _plan_ground_mode(p: Dictionary) -> String:
+	return "uaz" if p.type == "reserve" and p.driver else "foot"
+
+
+func _plan_speed_at(p: Dictionary, pos: Vector2, mode: String) -> float:
+	var ff: float = 1.0 - 0.13 * _plan_avg_fatigue(p) / 100.0
+	if mode == "uaz":
+		return maxf(map.uaz_speed_at(pos) * ff, 0.04)
+	var base: float = MapData.FOOT_BASE_SPEED
+	if p.type == "reserve":
+		base = 0.15
+	elif p.state == "pursuit":
+		base *= 2.0       # преследование бегом
+	elif p.state == "manual":
+		base *= 1.45      # выдвижение ускоренным шагом
+	elif p.state == "retreat":
+		base *= 1.30
+	return maxf(base * map.foot_factor(pos) * ff, 0.02)
+
+
+func _move_plan_path(p: Dictionary, dt: float, mode: String) -> void:
+	var rem: float = dt
+	var guard: int = 0
+	while rem > 0.00001 and p.path_i < p.path.size() and guard < 80:
+		guard += 1
+		var tgt: Vector2 = p.path[p.path_i]
+		var d: float = (p.pos as Vector2).distance_to(tgt)
+		if d < 0.0005:
+			p.pos = tgt
+			p.path_i += 1
+			continue
+		var sp: float = _plan_speed_at(p, p.pos, mode)
+		var step: float = sp * rem
+		if step >= d:
+			p.pos = tgt
+			rem -= d / sp
+			p.path_i += 1
+		else:
+			p.pos = (p.pos as Vector2) + (tgt - p.pos) / d * step
+			rem = 0.0
+
+
+func _foot_route_arrive(p: Dictionary) -> void:
+	var n: int = p.run_seq.size()
+	var nxt: int = int(p.run_idx) + int(p.run_dir)
+	if nxt >= n:
+		p.run_dir = -1
+		nxt = int(p.run_idx) - 1
+	if nxt < 0:
+		p.run_dir = 1
+		nxt = int(p.run_idx) + 1
+	p.run_idx = nxt
+	p.path = map.find_path(p.pos, p.run_seq[p.run_idx], "foot")
+	p.path_i = 0
+	if p.path.is_empty():
+		log_msg("Наряд «%s» не может продолжить маршрут и убывает на заставу." % p.label, "bad")
+		_finish_plan(p, true)
+
+
+func _move_boat_route(p: Dictionary, dt: float) -> void:
+	var diff: float = float(p.boat_target_s) - float(p.boat_s)
+	var step: float = MapData.BOAT_SPEED * dt
+	if absf(diff) <= step:
+		p.boat_s = p.boat_target_s
+		p.pos = map.river_pos(float(p.boat_s))
+		var n: int = p.run_seq.size()
+		var nxt: int = int(p.run_idx) + int(p.run_dir)
+		if nxt >= n:
+			p.run_dir = -1
+			nxt = int(p.run_idx) - 1
+		if nxt < 0:
+			p.run_dir = 1
+			nxt = int(p.run_idx) + 1
+		p.run_idx = nxt
+		p.boat_target_s = map.river_project(p.run_seq[p.run_idx])
+	else:
+		p.boat_s = float(p.boat_s) + signf(diff) * step
+		p.pos = map.river_pos(float(p.boat_s))
+
+
+func _move_boat_manual(p: Dictionary, dt: float) -> void:
+	var diff: float = float(p.boat_target_s) - float(p.boat_s)
+	var step: float = MapData.BOAT_SPEED * dt
+	if absf(diff) <= step:
+		p.boat_s = p.boat_target_s
+	else:
+		p.boat_s = float(p.boat_s) + signf(diff) * step
+	p.pos = map.river_pos(float(p.boat_s))
+
+
+func _manual_arrived(p: Dictionary) -> bool:
+	if p.type == "boat":
+		return absf(float(p.boat_s) - float(p.boat_target_s)) < 0.03
+	return int(p.path_i) >= p.path.size()
+
+
+func _update_plans(dt: float) -> void:
+	for p in plans:
+		if not p.active or p.finished:
+			continue
+		if day_time >= float(p.service_end) and p.state in ["route", "post", "route_to_post", "manual", "search", "reserve_idle"]:
+			_finish_plan(p)
+			continue
+		match p.state:
+			"route":
+				if p.type == "boat":
+					_move_boat_route(p, dt)
+				else:
+					_move_plan_path(p, dt, "foot")
+					if int(p.path_i) >= p.path.size():
+						_foot_route_arrive(p)
+			"route_to_post":
+				_move_plan_path(p, dt, "foot")
+				if int(p.path_i) >= p.path.size():
+					p.state = "post"
+					p.pos = p.points[0]
+			"post":
+				pass
+			"reserve_idle":
+				pass
+			"manual":
+				if p.type == "boat":
+					_move_boat_manual(p, dt)
+				else:
+					_move_plan_path(p, dt, _plan_ground_mode(p))
+				if _manual_arrived(p):
+					_manual_arrive(p)
+			"search":
+				if day_time >= float(p.search_until):
+					_search_finish(p)
+			"return":
+				_move_plan_path(p, dt, _plan_ground_mode(p))
+				if int(p.path_i) >= p.path.size():
+					if p.type == "reserve":
+						p.state = "reserve_idle"
+					else:
+						_finish_plan(p)
+			"retreat":
+				_move_plan_path(p, dt, _plan_ground_mode(p))
+				if int(p.path_i) >= p.path.size():
+					if p.type == "reserve":
+						p.state = "reserve_idle"
+					else:
+						_finish_plan(p)
+			"pursuit":
+				_update_pursuit(p, dt)
+			_:
+				pass
+
+
+func _manual_arrive(p: Dictionary) -> void:
+	p.path = []
+	p.path_i = 0
+	if int(p.manual_alert) >= 0:
+		var a: Dictionary = alert_by_id(int(p.manual_alert))
+		p.search_center = p.pos
+		var need_search: bool = true
+		if not a.is_empty() and a.kind in ["visual", "escape"]:
+			need_search = false
+		if need_search:
+			p.state = "search"
+			p.search_until = day_time + 10.0
+			log_msg("Наряд «%s» прибыл в район тревоги и осматривает участок." % p.label, "info")
+			return
+	_resume_plan(p)
+
+
+func _search_finish(p: Dictionary) -> void:
+	log_msg("Наряд «%s» завершил осмотр: никого не обнаружено." % p.label, "muted")
+	var a: Dictionary = alert_by_id(int(p.manual_alert))
+	if not a.is_empty() and bool(a.get("false_alarm", false)):
+		day_stats.false_searches += 1
+	p.manual_alert = -1
+	_resume_plan(p)
+
+
+func _resume_plan(p: Dictionary) -> void:
+	p.target_vid = -1
+	p.pursuit_kind = ""
+	p.manual_alert = -1
+	p.search_until = -1.0
+	p.path = []
+	p.path_i = 0
+	if day_time >= float(p.service_end) and p.type != "reserve":
+		_finish_plan(p)
+		return
+	if p.type == "reserve":
+		if day_time >= float(p.service_end):
+			_finish_plan(p)
+			return
+		p.state = "return"
+		p.path = map.find_path(p.pos, MapData.OUTPOST, _plan_ground_mode(p))
+		p.path_i = 0
+		return
+	if p.type == "boat":
+		p.state = "route"
+		var best_i: int = 0
+		var best_d: float = INF
+		for i in range(p.points.size()):
+			var d: float = (p.pos as Vector2).distance_to(p.points[i])
+			if d < best_d:
+				best_d = d
+				best_i = i
+		var n: int = p.run_seq.size()
+		var nxt: int = best_i + 1
+		if nxt >= n:
+			nxt = maxi(0, best_i - 1)
+		p.run_idx = nxt
+		p.run_dir = 1
+		p.boat_s = map.river_project(p.pos)
+		p.boat_target_s = map.river_project(p.run_seq[p.run_idx])
+		return
+	if p.type == "foot":
+		p.state = "route"
+		var bi: int = 0
+		var bd: float = INF
+		for i in range(p.run_seq.size()):
+			var d2: float = (p.pos as Vector2).distance_to(p.run_seq[i])
+			if d2 < bd:
+				bd = d2
+				bi = i
+		var n2: int = p.run_seq.size()
+		var nx: int = bi + 1
+		p.run_dir = 1
+		if nx >= n2:
+			p.run_dir = -1
+			nx = maxi(0, bi - 1)
+		p.run_idx = nx
+		p.path = map.find_path(p.pos, p.run_seq[p.run_idx], "foot")
+		p.path_i = 0
+		if p.path.is_empty():
+			log_msg("Наряд «%s» не может вернуться на маршрут и убывает на заставу." % p.label, "bad")
+			_finish_plan(p, true)
+		return
+	# секрет / КПП
+	if (p.pos as Vector2).distance_to(p.points[0]) < 0.3:
+		p.state = "post"
+		p.pos = p.points[0]
+	else:
+		p.state = "route_to_post"
+		p.path = map.find_path(p.pos, p.points[0], "foot")
+		p.path_i = 0
+		if p.path.is_empty():
+			log_msg("Наряд «%s» не может вернуться на позицию и убывает на заставу." % p.label, "bad")
+			_finish_plan(p, true)
+
+
+func _update_pursuit(p: Dictionary, dt: float) -> void:
+	if day_time < float(p.stun_until):
+		return
+	var v: Dictionary = violator_by_id(int(p.target_vid))
+	if v.is_empty() or not _v_is_active(v):
+		_resume_plan(p)
+		return
+	if p.type == "boat":
+		if v.type != "poachers":
+			_resume_plan(p)
+			return
+		p.boat_target_s = map.river_project(v.pos)
+		_move_boat_manual(p, dt)
+		return
+	var tgt: Vector2 = v.pos
+	if tgt.y < 2.15:
+		tgt.y = 2.15   # границу не пересекаем
+	if int(p.path_i) >= p.path.size() or (p.last_tgt as Vector2).distance_to(tgt) > 1.0:
+		p.last_tgt = tgt
+		p.path = map.find_path(p.pos, tgt, _plan_ground_mode(p))
+		p.path_i = 0
+	_move_plan_path(p, dt, _plan_ground_mode(p))
+
+
+# ================================================================ приказы
+
+func order_pursue(pid: int, vid: int, kind: String) -> bool:
+	var p: Dictionary = plan_by_id(pid)
+	if p.is_empty() or not p.active or p.finished:
+		return false
+	var v: Dictionary = violator_by_id(vid)
+	if v.is_empty() or not _v_is_active(v):
+		return false
+	if p.type == "boat" and v.type != "poachers":
+		return false
+	p.state = "pursuit"
+	p.target_vid = vid
+	p.pursuit_kind = kind
+	p.manual_alert = -1
+	p.search_until = -1.0
+	p.last_tgt = Vector2(-99, -99)
+	p.path = []
+	p.path_i = 0
+	if p.type == "boat":
+		p.boat_target_s = map.river_project(v.pos)
+	return true
+
+
+func order_move(pid: int, tile: Vector2, alert_id: int = -1) -> bool:
+	var p: Dictionary = plan_by_id(pid)
+	if p.is_empty() or not p.active or p.finished:
+		return false
+	if not p.state in ["route", "post", "manual", "search", "reserve_idle", "pursuit"]:
+		return false
+	var target: Vector2 = tile
+	if p.type == "boat":
+		if map.dist_to_river(tile) > 2.5:
+			return false
+		p.boat_target_s = map.river_project(tile)
+		target = map.river_pos(float(p.boat_target_s))
+	else:
+		if not map.in_bounds(tile) or map.terrain_at(tile) == MapData.Terrain.WATER:
+			return false
+		if target.y < 2.15:
+			target.y = 2.15   # границу не пересекаем
+	p.state = "manual"
+	p.target_vid = -1
+	p.pursuit_kind = ""
+	p.manual_target = target
+	p.manual_alert = alert_id
+	p.search_until = -1.0
+	p.path = []
+	p.path_i = 0
+	if p.type != "boat":
+		p.path = map.find_path(p.pos, target, _plan_ground_mode(p))
+		p.path_i = 0
+		if p.path.is_empty():
+			return false
+	return true
+
+
+func return_to_task(pid: int) -> void:
+	var p: Dictionary = plan_by_id(pid)
+	if p.is_empty() or not p.active or p.finished:
+		return
+	if p.state in ["manual", "search", "pursuit", "return"]:
+		_resume_plan(p)
+
+
+func dispatch_plan(pid: int, alert: Dictionary) -> bool:
+	var p: Dictionary = plan_by_id(pid)
+	if p.is_empty() or not p.active or p.finished:
+		return false
+	var ok: bool = false
+	var short_title: String = alert.title.to_lower()
+	if alert.kind == "visual":
+		var v: Dictionary = violator_by_id(int(alert.violator_id))
+		if not v.is_empty() and _v_is_active(v) and not (p.type == "boat" and v.type != "poachers"):
+			ok = order_pursue(pid, int(v.id), "visual")
+		else:
+			ok = order_move(pid, alert.pos, int(alert.id))
+	elif alert.kind == "trace":
+		var v2: Dictionary = violator_by_id(int(alert.violator_id))
+		var can_track: bool = bool(alert.get("track_ok", false)) and not v2.is_empty() and _v_is_active(v2) and p.type != "boat"
+		# по следу вооружённой группы пеший наряд идёт только до места следов (нужен резерв)
+		if can_track and v2.type == "armed" and p.type != "reserve":
+			can_track = false
+		if can_track:
+			ok = order_pursue(pid, int(v2.id), "track")
+		else:
+			ok = order_move(pid, alert.pos, int(alert.id))
+	else:
+		ok = order_move(pid, alert.pos, int(alert.id))
+	if ok:
+		alert.handled = true
+		alert.taken_by = p.label
+		var what: String = "к месту тревоги"
+		if alert.kind == "visual":
+			what = "на перехват нарушителя"
+		elif alert.kind == "trace":
+			what = "по следу" if alert.get("track_ok", false) and p.type != "boat" else "к месту обнаружения следов"
+		log_msg("Наряд «%s» выдвинут %s." % [p.label, what], "info")
+	return ok
+
+
+func _eta_estimate(p: Dictionary, pos: Vector2) -> float:
+	if p.type == "boat":
+		return absf(map.river_project(pos) - float(p.boat_s)) / MapData.BOAT_SPEED
+	if p.type == "reserve":
+		if p.driver:
+			return (p.pos as Vector2).distance_to(pos) / 0.33 + 2.0
+		return (p.pos as Vector2).distance_to(pos) / 0.13 + 2.0
+	return (p.pos as Vector2).distance_to(pos) / 0.105 + 2.0
+
+
+func find_responders(alert: Dictionary) -> Array:
+	var entries: Array = []
+	var v: Dictionary = violator_by_id(int(alert.violator_id)) if int(alert.violator_id) >= 0 else {}
+	for p in plans:
+		if not p.active or p.finished:
+			continue
+		if not p.state in ["route", "post", "manual", "search", "reserve_idle"]:
+			continue
+		if p.type == "boat":
+			if v.is_empty() or v.type != "poachers":
+				continue
+		if alert.kind == "trace" and p.type == "boat":
+			continue
+		var eta: float = _eta_estimate(p, alert.pos)
+		entries.append({"plan": p, "eta": eta})
+	entries.sort_custom(func(a, b): return float(a.eta) < float(b.eta))
+	var out: Array = []
+	for e in entries:
+		out.append(e.plan)
+	return out
+
+
+func plan_status_text(p: Dictionary) -> String:
+	match p.state:
+		"scheduled":
+			if p.type == "reserve":
+				return "Ожидает начала суток"
+			return "Ожидает выхода (%s)" % clock_str(float(p.work_start))
+		"route":
+			if p.type == "boat":
+				return "Патрулирует реку"
+			if p.type == "foot":
+				return "На маршруте"
+			return "Выдвигается на позицию"
+		"route_to_post":
+			return "Выдвигается на позицию"
+		"post":
+			return "Наблюдает с позиции" if p.type == "secret" else "Контролирует дорогу"
+		"reserve_idle":
+			return "В резерве, в расположении"
+		"manual":
+			return "Выдвинут по тревоге" if p.type != "reserve" else "Выдвинута к месту тревоги"
+		"pursuit":
+			return "Идёт по следу" if p.pursuit_kind == "track" else "Преследует нарушителя"
+		"search":
+			return "Осматривает район тревоги"
+		"return":
+			return "Возвращается на заставу"
+		"retreat":
+			return "Отходит к заставе после боя"
+		"finished":
+			return "Задача выполнена"
+	return ""
+
+
+# ================================================================ нарушители
+
+func _v_is_active(v: Dictionary) -> bool:
+	return v.state in ["moving", "fleeing", "looting", "returning"]
+
+
+func _v_speed_at(v: Dictionary, pos: Vector2) -> float:
+	var info: Dictionary = GameData.VIOLATORS[v.type]
+	var sp: float = float(info.base_speed) * map.foot_factor(pos)
+	if v.state == "fleeing":
+		sp *= float(info.flee_mult)
+	elif v.rush:
+		sp *= 1.2
+	return sp
+
+
+func _move_v(v: Dictionary, dt: float) -> void:
+	var rem: float = dt
+	var guard: int = 0
+	while rem > 0.00001 and int(v.path_i) < v.path.size() and guard < 80:
+		guard += 1
+		var tgt: Vector2 = v.path[v.path_i]
+		var d: float = (v.pos as Vector2).distance_to(tgt)
+		if d < 0.0005:
+			v.pos = tgt
+			v.path_i += 1
+			continue
+		var sp: float = _v_speed_at(v, v.pos)
+		var step: float = sp * rem
+		if step >= d:
+			v.pos = tgt
+			rem -= d / sp
+			v.path_i += 1
+		else:
+			v.pos = (v.pos as Vector2) + (tgt - v.pos) / d * step
+			rem = 0.0
+
+
+func _update_violators(dt: float) -> void:
+	for v in violators:
+		if not _v_is_active(v):
+			continue
+		if v.type == "poachers":
+			_update_poacher(v, dt)
+			continue
+		if v.state == "looting":
+			if day_time >= float(v.dwell_until) and v.type == "decoy":
+				_start_flee_to(v, Vector2(clampf((v.pos as Vector2).x, 1.0, 31.0), 0.25))
+			continue
+		var old_y: float = (v.pos as Vector2).y
+		_move_v(v, dt)
+		if v.state == "moving" and not v.crossed and old_y < MapData.KSP_Y and (v.pos as Vector2).y >= MapData.KSP_Y:
+			_on_cross_ksp(v)
+		if v.state == "moving" and v.trace_pts.size() > 0 and int(v.trace_next) < v.trace_pts.size():
+			var progress: float = _path_progress(v.path, int(v.path_i), v.pos)
+			while int(v.trace_next) < v.trace_pts.size() and progress >= float(v.trace_pts[int(v.trace_next)].dist):
+				var tp: Vector2 = v.trace_pts[int(v.trace_next)].pt
+				traces.append({"pos": tp, "t": day_time, "vid": int(v.id), "kind": "step", "discovered": false})
+				v.trace_next = int(v.trace_next) + 1
+		if int(v.path_i) >= v.path.size():
+			_on_path_finished(v)
+
+
+func _update_poacher(v: Dictionary, dt: float) -> void:
+	var info: Dictionary = GameData.VIOLATORS[v.type]
+	var s_max: float = map.river_len - 0.25
+	match v.state:
+		"moving":
+			var step: float = float(info.base_speed) * dt
+			v.boat_s = maxf(float(v.boat_s) - step, float(v.loot_s))
+			v.pos = map.river_pos(float(v.boat_s))
+			if float(v.boat_s) <= float(v.loot_s) + 0.001:
+				v.state = "looting"
+				v.pos = map.river_pos(float(v.loot_s))
+				v.dwell_until = day_time + rng.randf_range(80.0, 110.0)
+		"looting":
+			if day_time >= float(v.dwell_until):
+				v.state = "returning"
+				v.rush = false
+		"returning":
+			v.boat_s = minf(float(v.boat_s) + float(info.base_speed) * dt, s_max)
+			v.pos = map.river_pos(float(v.boat_s))
+			if float(v.boat_s) >= s_max - 0.01:
+				_escape(v, "Браконьеры ушли вниз по реке с уловом.")
+		"fleeing":
+			v.boat_s = minf(float(v.boat_s) + float(info.base_speed) * float(info.flee_mult) * dt, s_max)
+			v.pos = map.river_pos(float(v.boat_s))
+			if float(v.boat_s) >= s_max - 0.01:
+				_escape(v, "Браконьеры скрылись вниз по реке, бросив снасти.")
+
+
+func _on_path_finished(v: Dictionary) -> void:
+	if v.state == "fleeing":
+		if v.type == "decoy":
+			_escape(v, "Отвлекающая группа скрылась за границей.")
+		else:
+			_escape(v, _flee_text(v))
+	elif v.state == "moving":
+		if v.type == "decoy":
+			v.state = "looting"
+			v.dwell_until = day_time + 10.0
+		else:
+			_escape(v, _reached_text(v))
+
+
+func _reached_text(v: Dictionary) -> String:
+	match v.type:
+		"lone":
+			return "Нарушитель-одиночка пересёк участок и скрылся в глубине района."
+		"contraband":
+			return "Контрабандисты доставили груз в тайник в селе Верхнем."
+		"drugs":
+			return "Курьеры с наркотиками передали груз связному у тракта."
+		"armed":
+			return "Вооружённая группа вышла к узлу связи — диверсия совершена!"
+	return "Нарушитель скрылся."
+
+
+func _flee_text(v: Dictionary) -> String:
+	match v.type:
+		"lone":
+			return "Нарушитель-одиночка скрылся, уклонившись от преследования."
+		"contraband":
+			return "Контрабандисты скрылись, бросив часть груза."
+		"drugs":
+			return "Курьеры с наркотиками скрылись от преследования."
+		"armed":
+			return "Вооружённая группа отступила за границу."
+	return "Нарушитель скрылся."
+
+
+func _on_cross_ksp(v: Dictionary) -> void:
+	v.crossed = true
+	v.cross_pos = Vector2((v.pos as Vector2).x, MapData.KSP_Y)
+	traces.append({"pos": v.cross_pos, "t": day_time, "vid": int(v.id), "kind": "ksp", "discovered": false})
+	var best_s: int = -1
+	var best_d: float = 999.0
+	for i in range(MapData.SENSORS_X.size()):
+		var d: float = absf((v.cross_pos as Vector2).x - float(MapData.SENSORS_X[i]))
+		if d < best_d:
+			best_d = d
+			best_s = i
+	if best_s >= 0 and best_d <= MapData.SENSOR_RADIUS:
+		var prob: float = 0.88
+		if v.type in ["lone", "armed"]:
+			prob = 0.72
+		elif v.type == "decoy":
+			prob = 1.0
+		if rng.randf() < prob:
+			_raise_sensor_alert(best_s, false, (v.cross_pos as Vector2).x)
+
+
+func _start_flee_to(v: Dictionary, target_pos: Vector2 = Vector2(-1.0, -1.0)) -> void:
+	if v.type == "poachers":
+		v.state = "fleeing"
+		return
+	var p: Vector2 = v.pos
+	var cands: Array = []
+	# желательное направление (если задано) — первым
+	if target_pos.x >= 0.0:
+		var pref := _nearest_land(Vector2(clampf(target_pos.x, 0.6, 31.4), clampf(target_pos.y, 0.3, 19.7)))
+		if pref.x >= 0.0:
+			cands.append(pref)
+	var raw: Array = [
+		Vector2(p.x, 0.25), Vector2(p.x, 19.75), Vector2(0.25, p.y), Vector2(31.75, p.y),
+	]
+	var sorted: Array = []
+	for c in raw:
+		var land: Vector2 = _nearest_land(c)
+		if land.x < 0.0:
+			continue
+		var score: float = p.distance_to(land)
+		if c.y > p.y + 0.1 and c.x < p.x - 0.1:
+			score += 4.0   # вглубь участка — в последнюю очередь
+		sorted.append([score, land])
+	# на север (через границу) — всегда предпочтительнее, если достижим
+	var north_land: Vector2 = _nearest_land(Vector2(p.x, 0.25))
+	if north_land.x >= 0.0:
+		sorted.append([p.distance_to(north_land) - 50.0, north_land])
+	sorted.sort_custom(func(a, b): return float(a[0]) < float(b[0]))
+	if v.type == "decoy" and north_land.x >= 0.0:
+		cands.insert(0, north_land)
+	for sc in sorted:
+		cands.append(sc[1])
+	var best_path: Array = []
+	for c2 in cands:
+		var path: Array = map.find_path(p, c2, "foot")
+		if not path.is_empty() and path.size() >= 2:
+			best_path = path
+			break
+	if best_path.is_empty():
+		best_path = [p, Vector2(p.x, maxf(p.y - 0.5, 0.3))]
+	v.path = best_path
+	v.path_i = 0
+	v.state = "fleeing"
+	v.rush = false
+
+
+func _nearest_land(c: Vector2, reachable_only: bool = false) -> Vector2:
+	c = Vector2(clampf(c.x, 0.3, 31.7), clampf(c.y, 0.3, 19.7))
+	if map.is_land(c) and (not reachable_only or not map.find_path(MapData.OUTPOST, c, "foot").is_empty()):
+		return c
+	for k in range(1, 14):
+		var off: float = 0.35 * float(k)
+		for cand in [Vector2(c.x - off, c.y), Vector2(c.x + off, c.y), Vector2(c.x, c.y - off), Vector2(c.x, c.y + off)]:
+			if cand.x >= 0.3 and cand.x <= 31.7 and cand.y >= 0.3 and cand.y <= 19.7 and map.is_land(cand):
+				if not reachable_only or not map.find_path(MapData.OUTPOST, cand, "foot").is_empty():
+					return cand
+	return Vector2(-1.0, -1.0)
+
+
+func _nearest_exit(v: Dictionary) -> Vector2:
+	var p: Vector2 = v.pos
+	var cands: Array = [
+		Vector2(clampf(p.x, 1.0, 31.0), 0.25),
+		Vector2(clampf(p.x, 1.0, 31.0), 19.75),
+		Vector2(0.25, clampf(p.y, 0.5, 19.5)),
+		Vector2(31.75, clampf(p.y, 0.5, 19.5)),
+	]
+	if v.type == "decoy":
+		return cands[0]
+	var best: Vector2 = cands[0]
+	var bd: float = INF
+	for c in cands:
+		var dist: float = p.distance_to(c)
+		var tx: int = clampi(int(floor(c.x)), 0, MapData.COLS - 1)
+		var ty: int = clampi(int(floor(c.y)), 0, MapData.ROWS - 1)
+		if map.terrain[ty][tx] == MapData.Terrain.WATER:
+			dist += 100.0
+		if dist < bd:
+			bd = dist
+			best = c
+	return best
+
+
+func _trigger_flee(v: Dictionary) -> void:
+	if v.type == "poachers":
+		if v.state != "fleeing":
+			v.state = "fleeing"
+			v.dwell_until = 0.0
+		return
+	if v.type == "armed" and (v.pos as Vector2).distance_to(v.goal_pos) < 4.2:
+		v.rush = true
+		return
+	if v.state == "fleeing":
+		return
+	_start_flee_to(v, _nearest_exit(v))
+
+
+func _escape(v: Dictionary, text: String) -> void:
+	if v.result != "":
+		return
+	v.state = "escaped"
+	v.result = "escaped"
+	var info: Dictionary = GameData.VIOLATORS[v.type]
+	v.points = -int(info.penalty)
+	v.result_text = text
+	if v.type != "decoy":
+		_apply_points(v.points, "Упущен: %s (сектор №%d)" % [info.name, v.sector])
+		day_stats.escaped += 1
+		if int(v.sector) == priority_sector:
+			order_failed = true
+		_raise_escape_alert(v, text)
+	else:
+		log_msg(text, "muted")
+	_close_violator_alerts(v)
+
+
+func _apply_points(pts: int, text: String) -> void:
+	rating = clampf(rating + float(pts), 0.0, 100.0)
+	day_events.append({"text": text, "points": pts})
+
+
+# ================================================================ тревоги и донесения
+
+func add_alert(kind: String, title: String, text: String, pos: Vector2, radius: float, extra: Dictionary = {}) -> Dictionary:
+	var a := {"id": next_alert_id, "kind": kind, "title": title, "text": text, "pos": pos, "radius": radius,
+		"t": day_time, "clock": clock_str(), "handled": false, "resolved": false,
+		"violator_id": -1, "plan_id": -1, "false_alarm": false, "taken_by": ""}
+	next_alert_id += 1
+	for k in extra.keys():
+		a[k] = extra[k]
+	alerts.append(a)
+	pause_pending = true
+	return a
+
+
+func _raise_sensor_alert(sidx: int, is_false: bool, cross_x: float = -1.0) -> void:
+	var sx: float = float(MapData.SENSORS_X[sidx])
+	var pos := Vector2(sx + rng.randf_range(-1.0, 1.0), MapData.KSP_Y + rng.randf_range(-0.1, 0.35))
+	if is_false:
+		pos = Vector2(sx + rng.randf_range(-2.4, 2.4), MapData.KSP_Y + rng.randf_range(-0.5, 1.5))
+	elif cross_x >= 0.0:
+		# датчик указывает место перехода приблизительно
+		pos = Vector2(cross_x + rng.randf_range(-0.55, 0.55), MapData.KSP_Y + rng.randf_range(-0.05, 0.35))
+	# точка тревоги всегда на нашем (достижимом) берегу, чтобы наряд гарантированно мог выехать
+	pos = _nearest_land(pos, true)
+	if pos.x < 0.0:
+		pos = Vector2(float(MapData.SENSORS_X[sidx]), MapData.KSP_Y + 0.3)
+	var text: String = "Сработка сигнализационного комплекса С-%d. Сектор №%d. Характер цели не установлен — требуется проверка." % [sidx + 1, sidx + 1]
+	add_alert("sensor", "СРАБОТКА СИГНАЛИЗАЦИИ", text, pos, 1.25, {"false_alarm": is_false, "sensor_idx": sidx})
+	log_msg("Тревога: сработка сигнализационного комплекса С-%d (сектор №%d)." % [sidx + 1, sidx + 1], "alarm")
+
+
+func _raise_trace_alert(tr: Dictionary, p: Dictionary, age: float) -> void:
+	var ktxt: String = "нарушен контрольно-следовый след" if tr.kind == "ksp" else "свежие следы на маршруте"
+	var v: Dictionary = violator_by_id(int(tr.vid))
+	var limit: float = 120.0 if p.dog else 75.0
+	if weather == "rain":
+		limit *= 0.6
+	var track_ok: bool = age <= limit and not v.is_empty() and _v_is_active(v) and p.type != "boat"
+	var text: String = "Наряд «%s» обнаружил: %s. Свежесть следа ~%d мин. Вероятное направление — в глубину участка." % [p.label, ktxt, int(age)]
+	add_alert("trace", "ОБНАРУЖЕНЫ СЛЕДЫ", text, tr.pos, 0.95, {"violator_id": int(tr.vid), "plan_id": int(p.id), "track_ok": track_ok})
+	log_msg("Наряд «%s»: обнаружены следы (свежесть ~%d мин)." % [p.label, int(age)], "alarm")
+
+
+func _ensure_visual_alert(v: Dictionary, p: Dictionary) -> Dictionary:
+	for a in alerts:
+		if a.kind == "visual" and int(a.violator_id) == int(v.id):
+			return a
+	var text: String = "Наряд «%s» видит: %s" % [p.label, v.description]
+	var a2: Dictionary = add_alert("visual", "ОБНАРУЖЕН НАРУШИТЕЛЬ", text, v.pos, 0.45, {"violator_id": int(v.id), "plan_id": int(p.id)})
+	log_msg("Наряд «%s» обнаружил нарушителя: %s" % [p.label, GameData.VIOLATORS[v.type].name.to_lower()], "alarm")
+	return a2
+
+
+func _raise_escape_alert(v: Dictionary, text: String) -> void:
+	var title: String = "НАРУШИТЕЛЬ УШЁЛ"
+	if v.type == "armed":
+		title = "ДИВЕРСИЯ НА ОБЪЕКТЕ"
+	elif v.type == "poachers":
+		title = "БРАКОНЬЕРЫ УШЛИ"
+	add_alert("escape", title, text + " Оценка: %+d." % int(v.points), v.pos, 0.7, {"violator_id": int(v.id)})
+	log_msg("Тревога: " + text, "alarm")
+
+
+func _close_violator_alerts(v: Dictionary) -> void:
+	for a in alerts:
+		if int(a.violator_id) == int(v.id) and not a.handled:
+			a.handled = true
+			a.resolved = true
+
+
+func _sync_alerts() -> void:
+	for a in alerts:
+		if a.kind == "visual" and not a.handled:
+			var v: Dictionary = violator_by_id(int(a.violator_id))
+			if not v.is_empty() and _v_is_active(v):
+				a.pos = v.pos
+
+
+func unhandled_alerts() -> Array:
+	var out: Array = []
+	for a in alerts:
+		if not a.handled:
+			out.append(a)
+	return out
+
+
+# ================================================================ обнаружение
+
+func _trace_radius(p: Dictionary) -> float:
+	var base: float = {"foot": 0.80, "secret": 0.95, "kpp": 0.75, "boat": 0.95, "reserve": 0.65}.get(p.type, 0.75)
+	if p.dog:
+		base += 1.0
+	if _plan_has_spec(p, "следопыт"):
+		base += 0.35
+	if p.state == "reserve_idle":
+		base *= 0.7
+	base *= (1.0 - 0.25 * _plan_avg_fatigue(p) / 100.0)
+	return base
+
+
+const _TERRAIN_VIS := [1.0, 0.72, 0.68, 0.86, 1.05, 0.9]
+
+
+func _detect_radius(p: Dictionary, v: Dictionary) -> float:
+	var base: float = {"foot": 2.2, "secret": 3.0, "kpp": 1.9, "boat": 1.9, "reserve": 1.8}.get(p.type, 2.0)
+	if p.type == "reserve" and p.state == "reserve_idle":
+		base = 1.5
+	if p.type == "kpp" and p.state == "post":
+		base = 2.0
+	var r: float = base * float(_TERRAIN_VIS[map.terrain_at(v.pos)])
+	if is_night():
+		r *= 0.68
+	r *= float(weather_info().vis)
+	r *= (0.72 + 0.07 * _plan_avg_att(p))
+	r *= (1.0 - 0.30 * _plan_avg_fatigue(p) / 100.0)
+	if p.type == "secret" and p.state == "post":
+		r *= 1.15
+	if p.dog:
+		r += 0.55 * (0.8 if is_night() else 1.0)
+	if p.type == "boat":
+		r *= 1.15
+	var stealth: float = float(GameData.VIOLATORS[v.type].stealth)
+	if v.type == "poachers":
+		if v.state == "looting":
+			stealth = 1.25
+		elif v.state == "fleeing":
+			stealth = 0.9
+	elif v.state == "fleeing":
+		stealth *= 1.05
+	elif v.rush:
+		stealth *= 1.15
+	r *= stealth
+	if int(p.target_vid) == int(v.id):
+		r *= 1.25
+	return maxf(r, 0.35)
+
+
+func _can_auto_pursue(p: Dictionary, v: Dictionary) -> bool:
+	# против вооружённой группы пеший дозор сам не бросается в бой — нужен резерв или приказ
+	if v.type == "armed":
+		return p.type == "reserve" and p.state in ["reserve_idle", "manual", "search"] and _plan_power(p) >= 9.0
+	match p.type:
+		"foot":
+			return p.state in ["route", "manual", "search"]
+		"reserve":
+			return p.state in ["reserve_idle", "manual", "search"]
+		"boat":
+			return v.type == "poachers" and p.state in ["route", "manual", "search"]
+	return false
+
+
+func _check_detection() -> void:
+	var trace_life: float = float(weather_info().trace_life)
+	# 1. следы
+	for tr in traces:
+		if tr.discovered:
+			continue
+		var age: float = day_time - float(tr.t)
+		if age > trace_life:
+			continue
+		for p in plans:
+			if not p.active or p.finished:
+				continue
+			if p.state in ["return", "retreat"]:
+				continue
+			if (p.pos as Vector2).distance_to(tr.pos) <= _trace_radius(p):
+				tr.discovered = true
+				_raise_trace_alert(tr, p, age)
+				break
+	# 2. прямое обнаружение и осведомлённость нарушителя
+	for v in violators:
+		if not _v_is_active(v):
+			continue
+		# на сопредельной стороне (севернее линии границы) мы нарушителя не видим
+		if (v.pos as Vector2).y < MapData.BORDER_Y:
+			continue
+		for p in plans:
+			if not p.active or p.finished:
+				continue
+			if p.state in ["return", "retreat"]:
+				continue
+			var d: float = (p.pos as Vector2).distance_to(v.pos)
+			if d > 12.0:
+				continue
+			var r: float = _detect_radius(p, v)
+			if d <= r:
+				if not v.spotted:
+					v.spotted = true
+				_ensure_visual_alert(v, p)
+				if int(p.target_vid) == -1 and _can_auto_pursue(p, v):
+					order_pursue(int(p.id), int(v.id), "visual")
+		if v.state in ["moving", "looting"]:
+			_check_violator_awareness(v)
+
+
+func _check_violator_awareness(v: Dictionary) -> void:
+	var vinfo: Dictionary = GameData.VIOLATORS[v.type]
+	var aware: float = float(vinfo.aware)
+	if is_night():
+		aware *= 0.68
+	if weather == "fog":
+		aware *= 0.70
+	elif weather == "rain":
+		aware *= 0.86
+	if v.type == "poachers" and v.state == "looting":
+		aware *= 0.85
+	if v.type == "decoy" and not v.crossed:
+		aware *= 0.7
+	for p in plans:
+		if not p.active or p.finished:
+			continue
+		if p.state in ["scheduled", "return", "retreat"]:
+			continue
+		var d: float = (p.pos as Vector2).distance_to(v.pos)
+		if d > aware + 1.5:
+			continue
+		var vis: float = 1.0
+		match p.type:
+			"secret":
+				vis = 0.42 if p.state == "post" else 0.8
+			"kpp":
+				vis = 0.65 if p.state == "post" else 0.85
+			"reserve":
+				vis = 0.6 if p.state == "reserve_idle" else 1.0
+			"boat":
+				vis = 0.85
+			"foot":
+				vis = 1.0
+		if int(p.target_vid) == int(v.id):
+			vis = 1.0
+		if d <= aware * vis:
+			_trigger_flee(v)
+			return
+
+
+# ================================================================ столкновения
+
+func _check_encounters() -> void:
+	for p in plans:
+		if not p.active or p.finished:
+			continue
+		if p.state in ["return", "retreat"]:
+			continue
+		if day_time < float(p.stun_until):
+			continue
+		for v in violators:
+			if not _v_is_active(v):
+				continue
+			if (p.pos as Vector2).distance_to(v.pos) <= 0.55:
+				_resolve_encounter(p, v)
+				break
+
+
+func _resolve_encounter(p: Dictionary, v: Dictionary) -> void:
+	var vinfo: Dictionary = GameData.VIOLATORS[v.type]
+	var pp: float = _plan_power(p)
+	if p.type in ["secret", "kpp"] and p.state == "post":
+		pp *= 1.2
+	var ep: float = float(vinfo.str) * rng.randf_range(0.85, 1.15)
+	if v.state == "looting":
+		ep *= 0.82
+	elif v.state == "returning":
+		ep *= 0.9
+	var pwin: float = pow(pp, 1.8) / (pow(pp, 1.8) + pow(ep, 1.8))
+	if rng.randf() < pwin:
+		_detain(p, v)
+	else:
+		_fail_encounter(p, v, pp, ep)
+
+
+func _detain(p: Dictionary, v: Dictionary) -> void:
+	if v.result != "":
+		return
+	v.state = "detained"
+	v.result = "detained"
+	v.spotted = true
+	var info: Dictionary = GameData.VIOLATORS[v.type]
+	v.points = int(info.reward)
+	v.caught_by = p.label
+	v.caught_t = day_time
+	var extra: String = ""
+	if v.type == "contraband":
+		v.loot_rub = rng.randi_range(1400, 4200) * (2 + rng.randi_range(0, 1))
+		extra = ", изъято контрабанды на %d руб." % int(v.loot_rub)
+		day_stats.contraband_rub += int(v.loot_rub)
+	elif v.type == "drugs":
+		v.loot_kg = snapped(rng.randf_range(2.4, 6.2), 0.1)
+		extra = ", изъято наркотиков %.1f кг" % float(v.loot_kg)
+		day_stats.drugs_kg += float(v.loot_kg)
+	elif v.type == "poachers":
+		v.loot_kg = snapped(rng.randf_range(35.0, 90.0), 1.0)
+		extra = ", изъято %.0f кг рыбы и снасти" % float(v.loot_kg)
+		day_stats.fish_kg += float(v.loot_kg)
+	elif v.type == "armed":
+		day_stats.armed += 1
+	v.result_text = "Задержан нарядом «%s»%s." % [p.label, extra]
+	day_stats.detained += 1
+	_apply_points(v.points, "Задержан: %s (сектор №%d)" % [info.name, v.sector])
+	log_msg("Наряд «%s» задержал: %s%s." % [p.label, info.name.to_lower(), extra], "good")
+	_close_violator_alerts(v)
+	if v.type == "armed" and rng.randf() < (0.14 if _plan_has_spec(p, "санитар") else 0.28):
+		_wound_random(p, false)
+	if p.active and not p.finished and p.state == "pursuit":
+		_resume_plan(p)
+
+
+func _fail_encounter(p: Dictionary, v: Dictionary, pp: float, ep: float) -> void:
+	var info: Dictionary = GameData.VIOLATORS[v.type]
+	if bool(info.armed):
+		log_msg("Бой! Наряд «%s» столкнулся с вооружённой группой и вынужден отойти." % p.label, "alarm")
+		var kills: int = 0
+		if rng.randf() < (0.08 if _plan_has_spec(p, "санитар") else 0.22):
+			kills = 1
+		var wounds: int = 1 + (1 if ep > pp * 1.15 else 0)
+		for i in range(kills):
+			_wound_random(p, true)
+		for i in range(wounds):
+			_wound_random(p, false)
+		if p.active and not p.finished:
+			if int(p.commander_id) >= 0 and p.member_ids.size() >= 1:
+				p.state = "retreat"
+				p.target_vid = -1
+				p.pursuit_kind = ""
+				p.manual_alert = -1
+				p.search_until = -1.0
+				p.path = map.find_path(p.pos, MapData.OUTPOST, _plan_ground_mode(p))
+				p.path_i = 0
+				log_msg("Наряд «%s» отходит к заставе." % p.label, "bad")
+		if v.state == "moving":
+			if (v.pos as Vector2).distance_to(v.goal_pos) < 4.5:
+				v.rush = true
+			else:
+				_start_flee_to(v, _nearest_exit(v))
+	else:
+		p.stun_until = day_time + 5.0
+		log_msg("Наряд «%s» попытался задержать нарушителя, но тому удалось вырваться." % p.label, "bad")
+		if v.state != "fleeing":
+			_start_flee_to(v, _nearest_exit(v))
+
+
+func _wound_random(p: Dictionary, fatal: bool) -> void:
+	var ids: Array = []
+	if int(p.commander_id) >= 0:
+		ids.append(int(p.commander_id))
+	for sid in p.member_ids:
+		ids.append(int(sid))
+	if ids.is_empty():
+		return
+	var vid: int = ids[rng.randi_range(0, ids.size() - 1)]
+	_casualty(p, vid, fatal)
+
+
+func _casualty(p: Dictionary, sid: int, fatal: bool) -> void:
+	var s: Dictionary = soldier(sid)
+	if s.is_empty():
+		return
+	if fatal:
+		s.status = "killed"
+		s.wound_days = 0
+		day_stats.killed += 1
+		_apply_points(-15, "Погиб %s" % soldier_name(sid, false))
+		log_msg("Погиб %s (наряд «%s»)." % [soldier_name(sid, false), p.label], "alarm")
+	else:
+		s.status = "wounded"
+		s.wound_days = rng.randi_range(2, 4)
+		day_stats.wounded += 1
+		_apply_points(-5, "Ранен %s" % soldier_name(sid, false))
+		log_msg("Ранен %s (наряд «%s») — госпиталь на %d сут." % [soldier_name(sid, false), p.label, int(s.wound_days)], "alarm")
+	p.member_ids.erase(sid)
+	if int(p.commander_id) == sid:
+		p.commander_id = -1
+		p.commander_lost = true
+	if s.get("spec", "") == "кинолог":
+		p.dog = false
+	elif s.get("spec", "") == "водитель":
+		p.driver = false
+	elif s.get("spec", "") == "моторист":
+		p.motorist = false
+	if int(p.commander_id) < 0 or p.member_ids.is_empty():
+		if p.active and not p.finished:
+			p.target_vid = -1
+			p.pursuit_kind = ""
+			p.manual_alert = -1
+			p.search_until = -1.0
+			_finish_plan(p, true)
+			log_msg("Наряд «%s» прекратил выполнение задачи из-за потерь." % p.label, "bad")
+
+
+# ================================================================ итоги суток
+
+func _finish_day() -> void:
+	if mode != "execution":
+		return
+	for v in violators:
+		if _v_is_active(v):
+			var txt: String = "Нарушитель не задержан — с наступлением утра скрылся."
+			if v.type == "armed":
+				txt = "Вооружённая группа скрылась при отходе."
+			elif v.type == "poachers":
+				txt = "Браконьеры скрылись с уловом."
+			elif v.type == "decoy":
+				txt = "Отвлекающая группа скрылась."
+			_escape(v, txt)
+	for p in plans:
+		if p.active and not p.finished:
+			_finish_plan(p, true)
+	var order_done: bool = not order_failed
+	if order_done:
+		_apply_points(5, "Приказ дня выполнен (сектор №%d)" % priority_sector)
+		stats.order_done_days += 1
+	for k in stats.keys():
+		stats[k] = stats.get(k, 0) + day_stats.get(k, 0)
+	day_results = []
+	for v in violators:
+		day_results.append({
+			"name": GameData.VIOLATORS[v.type].name, "type": v.type, "sector": int(v.sector),
+			"outcome": v.result, "text": v.result_text, "points": int(v.points),
+			"caught_by": v.caught_by, "clock": clock_str(float(v.caught_t)) if float(v.caught_t) >= 0.0 else "",
+		})
+	day_summary = {
+		"day": day, "start_rating": start_rating_today, "end_rating": rating,
+		"events": day_events.duplicate(true), "results": day_results.duplicate(true),
+		"order_text": order_text, "order_done": order_done, "priority_sector": priority_sector,
+		"weather": weather_info().name, "date": GameData.date_text(day),
+		"stats": day_stats.duplicate(true),
+	}
+	mode = "debrief"
+	speed = 0
+	pause_pending = true
+
+
+func end_day_continue() -> void:
+	if mode != "debrief":
+		return
+	if day >= GameData.DAYS:
+		mode = "end"
+		return
+	day += 1
+	setup_day()
+	mode = "planning"
+
+
+func order_done_total() -> int:
+	return int(stats.get("order_done_days", 0))

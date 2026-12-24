@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="14" fill="#1d261e"/>
+  <rect x="14" y="14" width="100" height="100" rx="4" fill="#d9cfa9" stroke="#b89f5a" stroke-width="3"/>
+  <path d="M24 42 H104" stroke="#8a6a35" stroke-width="4" stroke-dasharray="10 5"/>
+  <path d="M24 56 H104" stroke="#7a2e22" stroke-width="3"/>
+  <circle cx="64" cy="82" r="19" fill="#2f4632" stroke="#efe6cc" stroke-width="3"/>
+  <text x="64" y="92" font-family="Georgia, serif" font-size="26" font-weight="700" text-anchor="middle" fill="#efe6cc">З</text>
+  <path d="M22 24 H106" stroke="#7a2e22" stroke-width="2"/>
+</svg>
