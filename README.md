@@ -4,6 +4,18 @@
 
 Игра сделана на **Godot 4.8** (GDScript, 2D, интерфейс и карта рисуются процедурно, без внешних ассетов). Одна и та же версия работает на компьютере (1440×900, мышь и клавиатура) и на телефоне (портретный сенсорный интерфейс).
 
+**Репозиторий:** https://github.com/RedBee0402/zastava-85
+**Скачать APK для Android:** [GitHub Releases](https://github.com/RedBee0402/zastava-85/releases/latest) · [прямая ссылка на Zastava-85.apk](https://github.com/RedBee0402/zastava-85/releases/latest/download/Zastava-85.apk)
+
+## Скриншоты
+
+| Компьютер | Телефон |
+|---|---|
+| ![Планирование на компьютере](docs/screenshots/desktop-planning.png) | ![Планирование на телефоне](docs/screenshots/mobile-planning.png) |
+| ![Тревога на компьютере](docs/screenshots/desktop-alert.png) | ![Тревога на телефоне](docs/screenshots/mobile-alert.png) |
+
+![Редактор наряда на телефоне](docs/screenshots/mobile-editor.png)
+
 ## Запуск на компьютере
 
 - Двойной клик по файлу **`Играть в ЗАСТАВА-85.bat`** в папке `Проект по умолчанию` (или по `Zastava-85\Играть.bat`). Скрипт сам находит `Godot_v4.8-stable_win64.exe` на рабочем столе и открывает проект.
@@ -12,7 +24,7 @@
 
 ## Мобильная версия (Android)
 
-Готовый подписанный APK лежит в корне рядом с папкой проекта: **`Zastava-85.apk`** (он же — `Zastava-85\build\Zastava-85.apk`, release-сборка; отладочная — `Zastava-85\build\Zastava-85-debug.apk`).
+Готовый подписанный APK: скачайте **`Zastava-85.apk`** из [GitHub Releases](https://github.com/RedBee0402/zastava-85/releases/latest) (прямая ссылка: [Zastava-85.apk](https://github.com/RedBee0402/zastava-85/releases/latest/download/Zastava-85.apk), ~25 МБ). Локально файл также лежит в корне рядом с папкой проекта и в `Zastava-85\build\Zastava-85.apk` (release-сборка; отладочная — `Zastava-85\build\Zastava-85-debug.apk`).
 
 - **Требования:** Android 7.0 и новее, процессор arm64-v8a (практически все телефоны с 2016–2017 годов), ~25 МБ. Ориентация — портретная (телефон держим вертикально).
 - **Установка:** скопируйте `Zastava-85.apk` на телефон (кабелем, в облако или себе в мессенджер), откройте файл на телефоне и разрешите установку из неизвестных источников. Приложение называется «Застава-85», иконка — зелёный жетон с буквой «З».
@@ -138,6 +150,9 @@ Zastava-85/
     ui.gd                  палитра, шрифты, тема; Ui.mobile — увеличенные кнопки и «сенсорные» формулировки
     legend_bar.gd          условные обозначения (обычные и компактные)
     fatigue_bar.gd         шкала усталости
+  docs/screenshots/        скриншоты игры (компьютер и телефон) для README
+  .gitignore, .gitattributes
+  export_presets.example.cfg  шаблон пресета экспорта Android (рабочий export_presets.cfg и keystore/ в git не хранятся)
   tests/
     ai_player.gd           тестовый «разумный игрок» для автопрогонов
     sim_campaign.gd        автопрогон кампании (баланс)
@@ -172,6 +187,8 @@ Godot_v4.8-stable_win64_console.exe --path . --resolution 450x1000 -- --mobile -
 ### Сборка APK
 
 Использован экспорт Godot без Gradle (`gradle_build/use_gradle_build=false`). Понадобились: шаблоны экспорта Godot 4.8 (`android_debug.apk`, `android_release.apk` в `%APPDATA%\Godot\export_templates\4.8.stable\`), JDK 17, Android SDK (cmdline-tools, platform-tools, `platforms;android-36`, `build-tools;36.1.0`), а также пути к SDK/JDK и debug-keystore в настройках редактора Godot (`export/android/*`).
+
+Рабочий `export_presets.cfg` и `keystore/` в репозиторий не входят (они в `.gitignore`). Для сборки у себя скопируйте `export_presets.example.cfg` в `export_presets.cfg`, создайте свой release-keystore и укажите путь и пароли в секции `keystore/*`. Готовый APK прикрепляется к GitHub Releases (`gh release create v1.0 build/Zastava-85.apk` или через веб-интерфейс).
 
 ```powershell
 # release-сборка (подписана ключом keystore/zastava85.keystore из export_presets.cfg)
