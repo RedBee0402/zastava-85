@@ -16,6 +16,13 @@ func _check(cond: bool, name: String) -> void:
 		print("FAIL  " + name)
 
 
+func _errs_contain(arr: Array, sub: String) -> bool:
+	for e in arr:
+		if str(e).contains(sub):
+			return true
+	return false
+
+
 func _run_day_simple(st: GameState, step: float = 1.0) -> void:
 	var guard := 0
 	while st.mode == "execution" and guard < 40000:
@@ -145,6 +152,7 @@ func _initialize() -> void:
 	var recovered := false
 	var disabled_respected := true
 	var events_days := 0
+	var intel_ok := true
 	for seed_val in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]:
 		var s := GameState.new(MapData.new(1985))
 		s.start_campaign(seed_val)
@@ -164,6 +172,15 @@ func _initialize() -> void:
 				elif t.begins_with("Вернулся в строй"):
 					kinds_seen["recover"] = true
 					recovered = true
+				elif t.begins_with("Штаб уточнил данные разведки"):
+					kinds_seen["intel"] = true
+					# уточнённая разведка всегда достоверна
+					if not s.hint_reliable or not s.hint_text.contains("высокая"):
+						intel_ok = false
+				elif t.begins_with("К вечеру похолодало"):
+					kinds_seen["snow_event"] = true
+					if s.weather != "snow":
+						intel_ok = false
 			if s.disabled_sensor >= 0:
 				for fa in s.false_alarm_schedule:
 					if int(fa.sensor) == s.disabled_sensor:
@@ -191,6 +208,7 @@ func _initialize() -> void:
 	_check(not weather_by_day[12].has("rain"), "winter days never have rain")
 	_check(not weather_by_day[1].has("rain") and not weather_by_day[1].has("snow") and not weather_by_day[1].has("fog") and not weather_by_day[1].has("cloudy"), "day 1 is always clear")
 	_check(disabled_respected, "false alarms never happen on a disabled sensor")
+	_check(kinds_seen.has("intel") and kinds_seen.has("snow_event") and intel_ok, "new events occur: intel boost makes the hint reliable, snowfall sets snow weather (%s)" % str(kinds_seen.keys()))
 	var snow_cover_ok := true
 	for seed_val in [1, 2, 3, 4, 5]:
 		var sc := GameState.new(MapData.new(1985))
@@ -365,6 +383,192 @@ func _initialize() -> void:
 	fh.close()
 	var old := GameState.new(MapData.new(1985))
 	_check(old.load_game("slot2") and old.plans[0].points == [Vector2(11.5, 5.5), Vector2(14.5, 5.5)] and old.plans[1].points == [Vector2(26.5, 6.5)] and old.plans[2].points == [Vector2(15.5, 6.5)], "points of an old save are snapped to cell centers on load")
+
+	# ---------- 12. Волна 2: мобильный дозор, автомобиль-нарушитель, опыт, медали, новые события
+	# --- мобильный дозор (УАЗ)
+	var w := GameState.new(MapData.new(1985))
+	w.start_campaign(2024)
+	var md_far: Dictionary = w.compute_plan_draft("mobile", [Vector2(3.4, 15.4), Vector2(5.4, 16.4)], 300.0, 240.0, -1)
+	_check(_errs_contain(md_far.errors, "дорог"), "mobile patrol rejects cells far from the road (%s)" % str(md_far.errors))
+	var md_one: Dictionary = w.compute_plan_draft("mobile", [Vector2(16.3, 6.3)], 300.0, 240.0, -1)
+	_check(_errs_contain(md_one.errors, "минимум 2"), "mobile patrol needs at least two points")
+	var md_ok: Dictionary = w.compute_plan_draft("mobile", [Vector2(15.2, 2.1), Vector2(16.3, 6.3), Vector2(18.2, 10.1)], 300.0, 300.0, -1)
+	_check(md_ok.errors.is_empty() and bool(md_ok.team.driver) and float(md_ok.cycle_time) > 5.0, "mobile patrol on road cells is valid, driver assigned, raid=%.0f min" % float(md_ok.cycle_time))
+	_check(not _errs_contain(md_ok.warnings, "УАЗ занят мобильным дозором"), "mobile-only plan has no reserve-UAZ warning")
+	var mr: Dictionary = w.save_plan(-1, "mobile", [Vector2(15.2, 2.1), Vector2(16.3, 6.3), Vector2(18.2, 10.1)], 300.0, 300.0, -1)
+	_check(mr.errors.is_empty() and w.plans.size() == 1 and w.plans[0].type == "mobile", "mobile patrol saved")
+	_check(w.plans.size() == 1 and w.plans[0].points == [Vector2(15.5, 2.5), Vector2(16.5, 6.5), Vector2(18.5, 10.5)], "mobile route points snapped to cell centers")
+	var rd: Dictionary = w.compute_plan_draft("reserve", [], 0.0, 0.0, -1)
+	_check(rd.errors.is_empty() and not bool(rd.team.driver) and _errs_contain(rd.warnings, "УАЗ занят мобильным дозором"), "reserve goes on foot without a driver while mobile patrol exists")
+	_check(w.save_plan(-1, "reserve", [], 0.0, 0.0, -1).errors.is_empty() and w.plans.size() == 2 and not bool(w.plans[1].driver), "reserve saved without driver when mobile patrol is planned")
+	var w2 := GameState.new(MapData.new(1985))
+	w2.start_campaign(77)
+	w2.uaz_ready_t = 360.0
+	_check(_errs_contain(w2.compute_plan_draft("mobile", [Vector2(16.3, 6.3), Vector2(18.2, 10.1)], 300.0, 300.0, -1).errors, "ремонт"), "mobile patrol cannot start while UAZ is under repair")
+	_check(w2.compute_plan_draft("mobile", [Vector2(16.3, 6.3), Vector2(18.2, 10.1)], 420.0, 300.0, -1).errors.is_empty(), "mobile patrol can start after UAZ repair")
+	# движение мобильного дозора на УАЗ; резерв без УАЗ, пока дозор на смене
+	w.uaz_ready_t = 0.0
+	w.start_day()
+	var mplan: Dictionary = w.plans[0]
+	var rplan2: Dictionary = w.plans[1]
+	var mg := 0
+	w.day_time = 299.0
+	while w.mode == "execution" and mg < 400 and w.day_time < 330.0:
+		mg += 1
+		w.advance(0.25)
+		if w.pause_pending:
+			w.pause_pending = false
+			for a in w.unhandled_alerts():
+				a.handled = true
+	var m_adv: float = (mplan.pos as Vector2).distance_to(MapData.OUTPOST)
+	_check(w.mode == "execution" and str(mplan.state) == "route" and m_adv > 6.0 and m_adv < 17.0, "mobile patrol drives fast along the road (%.1f cells in 30 min)" % m_adv)
+	_check(w._plan_ground_mode(mplan) == "uaz" and w._plan_ground_mode(rplan2) == "foot", "mobile uses UAZ; reserve goes on foot while mobile is active")
+	rplan2.state = "manual"
+	rplan2.active = true
+	rplan2.finished = false
+	rplan2.pos = MapData.OUTPOST
+	w.day_time = 360.0
+	w.order_move(int(rplan2.id), Vector2(10.8, 10.2), -1)
+	_check(w._plan_ground_mode(rplan2) == "foot" and w._plan_ground_mode(mplan) == "uaz", "reserve remains on foot during the mobile shift")
+	# --- автомобиль-нарушитель
+	var cm := MapData.new(1985)
+	var cs := GameState.new(cm)
+	cs.start_campaign(55)
+	var car: Dictionary = cs._make_violator({"type": "car", "sector": 2, "time": 300.0, "period": "day"})
+	_check(str(car.type) == "car" and int(car.sector) == 2 and cm.dist_to_road(car.spawn_pos) < 0.2 and cm.dist_to_road(car.goal_pos) < 0.2, "car spawns on the road, goes to the village, sector 2")
+	_check(car.plan_path.size() >= 5 and int(car.trace_pts.size()) == 0, "car follows the road and leaves no footprints (%d path points)" % car.plan_path.size())
+	var car_land := true
+	for pt in car.plan_path:
+		if not cm.is_land(pt):
+			car_land = false
+	_check(car_land, "car route stays on land")
+	# прорыв без защиты: машина доезжает до села, следов нет, штраф −14
+	var c2 := GameState.new(MapData.new(1985))
+	c2.start_campaign(55)
+	var car2: Dictionary = c2._make_violator({"type": "car", "sector": 2, "time": 300.0, "period": "day"})
+	car2.id = 1
+	c2.violators = [car2]
+	c2.start_day()
+	var g2 := 0
+	while c2.mode == "execution" and g2 < 400 and c2.day_time < 330.0:
+		g2 += 1
+		c2.advance(1.0)
+		if c2.pause_pending:
+			c2.pause_pending = false
+			for a in c2.unhandled_alerts():
+				a.handled = true
+	_check(bool(car2.crossed) and (car2.pos as Vector2).distance_to(car2.spawn_pos) > 6.0 and c2.traces.is_empty(), "car crosses the border fast (%.1f cells in 30 min) without leaving traces" % (car2.pos as Vector2).distance_to(car2.spawn_pos))
+	var escaped_t: float = -1.0
+	g2 = 0
+	while c2.mode == "execution" and g2 < 4000:
+		g2 += 1
+		c2.advance(0.5)
+		if c2.pause_pending:
+			c2.pause_pending = false
+			for a in c2.unhandled_alerts():
+				a.handled = true
+		if car2.result == "escaped" and escaped_t < 0.0:
+			escaped_t = c2.day_time
+			break
+	_check(car2.result == "escaped" and int(car2.points) == -int(GameData.VIOLATORS.car.penalty) and escaped_t > 300.0 and escaped_t < 420.0, "unopposed car breaks through to the village at t=%.0f with penalty %d" % [escaped_t, int(car2.points)])
+	_check(str(car2.result_text).contains("Верхнее") and int(c2.day_stats.escaped) == 1 and int(c2.day_stats.cars) == 0, "car breakthrough text and stats")
+	# задержание автомобиля: контрабанда, статистика, текст
+	var c3 := GameState.new(MapData.new(1985))
+	c3.start_campaign(55)
+	c3.save_plan(-1, "kpp", [Vector2(15.5, 5.5)], 480.0, 300.0, -1)
+	_check(c3.plans.size() == 1, "KPP on the car's road cell saved")
+	var kpp_plan: Dictionary = c3.plans[0] if c3.plans.size() > 0 else {}
+	var car3: Dictionary = c3._make_violator({"type": "car", "sector": 2, "time": 300.0, "period": "day"})
+	car3.id = 1
+	c3.violators = [car3]
+	c3.mode = "execution"
+	c3.day_time = 350.0
+	c3._detain(kpp_plan, car3)
+	_check(car3.result == "detained" and int(car3.points) == 16 and int(c3.day_stats.cars) == 1 and int(c3.day_stats.contraband_rub) >= 5200, "detained car gives +16, contraband and car stats")
+	_check(str(car3.result_text).contains("автомобиль задержан"), "car detention text mentions the car")
+	# мобильный дозор против автомобиля: нарушитель остановлен или прорвался, но сутки идут без зависаний
+	var c4 := GameState.new(MapData.new(1985))
+	c4.start_campaign(55)
+	c4.save_plan(-1, "mobile", [Vector2(16.3, 6.3), Vector2(17.5, 8.3), Vector2(18.2, 10.1)], 240.0, 300.0, -1)
+	var car4: Dictionary = c4._make_violator({"type": "car", "sector": 2, "time": 360.0, "period": "day"})
+	car4.id = 1
+	c4.violators = [car4]
+	c4.start_day()
+	var g4 := 0
+	while c4.mode == "execution" and g4 < 4000:
+		g4 += 1
+		c4.advance(0.5)
+		if c4.pause_pending:
+			c4.pause_pending = false
+			for a in c4.unhandled_alerts():
+				a.handled = true
+		if car4.result != "":
+			break
+	_check(car4.result in ["detained", "escaped"] and c4.mode in ["execution", "debrief"], "mobile patrol vs car resolves without hangs (car %s at t=%.0f by %s)" % [str(car4.result), c4.day_time, str(car4.caught_by)])
+	# --- опыт и квалификация бойцов
+	var x := GameState.new(MapData.new(1985))
+	x.start_campaign(9)
+	var xs: Dictionary = x.save_plan(-1, "foot", [Vector2(11.5, 5.5), Vector2(14.5, 5.5)], 60.0, 360.0, -1)
+	_check(xs.errors.is_empty() and x.plans.size() == 1, "foot patrol saved for XP test")
+	var xp_plan: Dictionary = x.plans[0] if x.plans.size() > 0 else {}
+	var cmd_id: int = int(xp_plan.get("commander_id", -1))
+	var mem_id: int = int(xp_plan.member_ids[0]) if xp_plan.get("member_ids", []).size() > 0 else -1
+	var csold: Dictionary = x.soldier(cmd_id)
+	var msold: Dictionary = x.soldier(mem_id)
+	csold.exp = 2
+	csold.att = 4
+	msold.exp = 2
+	msold.spec = "снайпер"
+	msold.combat = 4
+	x.start_day()
+	_run_day_simple(x, 1.0)
+	_check(x.mode == "debrief" and int(csold.exp) == 4 and int(csold.att) == 5, "commander gains 2 exp and +1 attention after the shift (exp=%d att=%d)" % [int(csold.exp), int(csold.att)])
+	_check(int(msold.exp) == 3 and int(msold.combat) == 5, "sniper gains 1 exp and +1 combat after the shift (exp=%d combat=%d)" % [int(msold.exp), int(msold.combat)])
+	_check(x.day_summary.get("levelups", []).size() >= 2 and x.pending_levelups.size() >= 2, "level-ups recorded in debrief summary and queued for the morning")
+	x.end_day_continue()
+	var lv_txt := false
+	for ev in x.events_today:
+		if str(ev.text).contains("квалификация повышена"):
+			lv_txt = true
+	_check(x.day == 2 and lv_txt and x.pending_levelups.is_empty(), "level-up events are announced next morning")
+	# --- медали кампании и «Книга службы»
+	var mstate := GameState.new(MapData.new(1985))
+	mstate.rating = 85.0
+	mstate.stats = mstate._empty_stats()
+	mstate.stats.detained = 5
+	mstate.stats.contraband_rub = 25000
+	mstate.stats.armed = 1
+	mstate.stats.cars = 1
+	mstate.stats.order_done_days = 12
+	mstate.stats.escaped = 0
+	var meds: Array = mstate.campaign_medals()
+	var all_meds := true
+	for k in ["first_arrest", "excellent", "reliable", "bloodless", "contraband", "armed", "intercept", "all_orders", "clean"]:
+		if not meds.has(k):
+			all_meds = false
+	_check(all_meds and not meds.has("veteran") and meds.size() == 9, "campaign_medals returns 9 campaign medals incl. intercept (%s)" % str(meds))
+	var mstate2 := GameState.new(MapData.new(1985))
+	mstate2.rating = 30.0
+	mstate2.stats = mstate2._empty_stats()
+	mstate2.stats.escaped = 4
+	mstate2.stats.wounded = 2
+	mstate2.stats.order_done_days = 3
+	_check(mstate2.campaign_medals().is_empty(), "weak campaign earns no medals")
+	ServiceBook.enabled = false
+	ServiceBook.campaigns = 2
+	ServiceBook.best_rating = 70.0
+	ServiceBook.medals = ["first_arrest"]
+	ServiceBook.total_detained = 10
+	ServiceBook.total_escaped = 3
+	ServiceBook.total_contraband = 0
+	ServiceBook.total_armed = 0
+	ServiceBook.total_cars = 0
+	var fresh: Array = ServiceBook.finish_campaign(mstate)
+	_check(ServiceBook.campaigns == 3 and is_equal_approx(ServiceBook.best_rating, 85.0) and ServiceBook.total_cars == 1 and ServiceBook.total_detained == 15, "service book updates career totals and best rating")
+	_check(fresh.has("excellent") and fresh.has("intercept") and fresh.has("veteran") and not fresh.has("first_arrest"), "service book returns only newly earned medals, +veteran for the 3rd campaign (%s)" % str(fresh))
+	_check(ServiceBook.has_medal("first_arrest") and ServiceBook.has_medal("veteran") and ServiceBook.medal_count() == GameData.MEDALS.size(), "old and new medals kept in service book (%d of %d)" % [ServiceBook.medal_count(), GameData.MEDALS.size()])
+	var fresh2: Array = ServiceBook.finish_campaign(mstate)
+	_check(fresh2.is_empty() and ServiceBook.campaigns == 4, "repeated campaign adds no duplicate medals")
 
 	for slot in ["slot2", "slot3"]:
 		sv.delete_save(slot)

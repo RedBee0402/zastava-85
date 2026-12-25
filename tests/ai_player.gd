@@ -59,6 +59,13 @@ func plan_ai(st: GameState) -> void:
 	var hsec: int = st.hint_sector
 	var hper: String = st.hint_period
 	var htype: String = st.hint_type
+	if htype == "car":
+		# автомобиль-нарушитель прорывается по тракту через сектор 2:
+		# перекрываем тракт КПП и мобильным дозором, прикрываем сектор пешим дозором
+		_try(st, "kpp", [Vector2(16.4, 6.4)], 200.0, 700.0, -1)
+		_try(st, "mobile", [Vector2(15.4, 2.9), Vector2(16.4, 6.4), Vector2(17.4, 8.9), Vector2(18.4, 10.4)], 90.0, 520.0, -1)
+		_try(st, "foot", _sector_route(m, 2), 60.0, 840.0, -1)
+		return
 	if htype == "poachers":
 		_try_secret(st, Vector2(26.2, 9.2), 960.0, 240.0)
 		_try(st, "foot", _clamp_pts(m, [Vector2(24.6, 9.5), Vector2(24.6, 12.5), Vector2(23.5, 14.0)]), 840.0, 500.0, -1)

@@ -76,6 +76,10 @@ func _ready() -> void:
 	for a in args:
 		if a == "--mobile":
 			force_mobile = true
+		elif a == "--uitest" or a.begins_with("--autoshot="):
+			# отладочные прогоны не должны менять «Книгу службы» игрока
+			ServiceBook.enabled = false
+	ServiceBook.load_book()
 	mobile = force_mobile or OS.has_feature("mobile")
 	Ui.mobile = mobile
 	Ui.setup()
@@ -570,6 +574,11 @@ func _show_intro() -> void:
 	ctrl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	ctrl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(ctrl)
+	if ServiceBook.campaigns > 0:
+		var career_txt: String = "Лучший результат: %d (%s) · медалей: %d из %d" % [int(round(ServiceBook.best_rating)), ServiceBook.word_for_rating(ServiceBook.best_rating), ServiceBook.medal_count(), GameData.MEDAL_ORDER.size()]
+		var cl := Ui.label(career_txt, 11.5 if mobile else 13, Ui.C_GOLD_DARK, "bold")
+		cl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(cl)
 	var auto_info: Dictionary = state.slot_info("auto")
 	if not auto_info.is_empty():
 		var bcont := Ui.button("ПРОДОЛЖИТЬ: ДЕНЬ %d · %s" % [int(auto_info.day), str(auto_info.date)], "green_soft", 15 if mobile else 17, 44)
@@ -727,7 +736,7 @@ func _on_help_close() -> void:
 # ====================================================================== МЕНЮ, СОХРАНЕНИЯ, ЗВУК
 
 func _on_menu_pressed() -> void:
-	if overlay_kind == "menu":
+	if overlay_kind in ["menu", "book"]:
 		_on_help_close()
 		return
 	if overlay_kind not in ["", "help", "glossary"]:
@@ -735,6 +744,66 @@ func _on_menu_pressed() -> void:
 	_pause_for_overlay()
 	_menu_note = ""
 	_show_menu()
+
+
+## «Книга службы»: карьера, лучший результат и медали между кампаниями.
+func _show_service_book() -> void:
+	_pause_for_overlay()
+	ServiceBook.load_book()
+	var p := Ui.panel(Ui.C_PAPER, Ui.C_INK, 2, _modal_pad())
+	p.custom_minimum_size = Vector2(_modal_w(860), 0)
+	var v := _vbox(8)
+	p.add_child(v)
+	var h := _hbox(8)
+	h.add_child(Ui.label("КНИГА СЛУЖБЫ", 19 if mobile else 24, Ui.C_GREEN, "bold"))
+	h.add_child(Ui.spacer(true))
+	var bback := Ui.button("К МЕНЮ", "green_soft", 12, 30)
+	bback.pressed.connect(_show_menu)
+	h.add_child(bback)
+	var bclose := Ui.button("ПОНЯТНО", "primary", 13, 30)
+	bclose.pressed.connect(_on_help_close)
+	h.add_child(bclose)
+	v.add_child(h)
+	v.add_child(Ui.hline(Ui.C_INK_SOFT))
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(0, clampf(size.y - 250.0, 260.0, 820.0) if mobile else 600.0)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.scroll_deadzone = 8
+	v.add_child(sc)
+	var c := _vbox(8)
+	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(c)
+	# карьера
+	var best_txt: String = "пока нет завершённых кампаний"
+	if ServiceBook.campaigns > 0:
+		best_txt = "лучший результат: %d (%s)" % [int(round(ServiceBook.best_rating)), ServiceBook.word_for_rating(ServiceBook.best_rating)]
+	var top := Ui.panel(Ui.C_WARN_SOFT, Ui.C_GOLD_DARK, 1, 9)
+	var tv := _vbox(3)
+	top.add_child(tv)
+	tv.add_child(Ui.label("КАРЬЕРА", 11, Ui.C_GOLD_DARK, "mono"))
+	tv.add_child(Ui.label("Кампаний завершено: %d · %s · медалей: %d из %d" % [ServiceBook.campaigns, best_txt, ServiceBook.medal_count(), GameData.MEDAL_ORDER.size()], 12.5 if mobile else 13.5, Ui.C_INK, "bold", true))
+	if ServiceBook.campaigns > 0:
+		tv.add_child(Ui.label("Задержано всего: %d · упущено: %d · контрабанды изъято: %d руб. · вооружённых групп: %d · автомобилей: %d" % [ServiceBook.total_detained, ServiceBook.total_escaped, ServiceBook.total_contraband, ServiceBook.total_armed, ServiceBook.total_cars], 12, Ui.C_INK_SOFT, "body", true))
+	c.add_child(top)
+	# медали
+	for id in GameData.MEDAL_ORDER:
+		var info: Dictionary = ServiceBook.medal_info(str(id))
+		if info.is_empty():
+			continue
+		var got: bool = ServiceBook.has_medal(str(id))
+		var card := Ui.panel(Ui.C_PAPER_LIGHT if got else Ui.C_PAPER_DARK, Ui.C_GOLD_DARK if got else Ui.C_INK_FAINT, 1, 7)
+		var ch := _hbox(8)
+		card.add_child(ch)
+		var star := Ui.label("★" if got else "☆", 18, Ui.C_GOLD_DARK if got else Ui.C_INK_FAINT, "bold")
+		star.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		ch.add_child(star)
+		var cv := _vbox(1)
+		cv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ch.add_child(cv)
+		cv.add_child(Ui.label(str(info.name) + ("" if got else " — не получена"), 12.5 if mobile else 13.5, Ui.C_INK if got else Ui.C_INK_SOFT, "bold", true))
+		cv.add_child(Ui.label(str(info.desc), 11.5 if mobile else 12.5, Ui.C_INK if got else Ui.C_INK_SOFT, "body", true))
+		c.add_child(card)
+	_set_modal(p, "book")
 
 
 func _slot_title(slot: String) -> String:
@@ -771,6 +840,9 @@ func _show_menu() -> void:
 	var bg := Ui.button("СЛОВАРЬ ТЕРМИНОВ", "green_soft", 13, 38)
 	bg.pressed.connect(_show_glossary)
 	row.add_child(bg)
+	var bb := Ui.button("КНИГА СЛУЖБЫ", "green_soft", 13, 38)
+	bb.pressed.connect(_show_service_book)
+	row.add_child(bb)
 	var bs := Ui.button("ЗВУК: ВКЛ" if Sfx.enabled else "ЗВУК: ВЫКЛ", "green_soft" if Sfx.enabled else "ghost", 13, 38)
 	bs.pressed.connect(_toggle_sound)
 	row.add_child(bs)
@@ -954,6 +1026,13 @@ func _show_debrief() -> void:
 		if float(ds.get("fish_kg", 0.0)) > 0.0:
 			iz.append("рыбы %.0f кг" % float(ds.fish_kg))
 		c.add_child(Ui.label("Изъято: " + ", ".join(iz) + ".", 12.5, Ui.C_INK_SOFT, "body", true))
+	# повышения квалификации бойцов
+	var lv_up: Array = s.get("levelups", [])
+	if not lv_up.is_empty():
+		var lv_parts: Array = []
+		for e in lv_up:
+			lv_parts.append(str(e.get("text", "")))
+		c.add_child(Ui.label("Квалификация: " + " ".join(lv_parts), 12.5, C_GREEN_DARKEN, "body", true))
 
 	# итог по оценке
 	v.add_child(Ui.hline(Ui.C_INK_SOFT))
@@ -1047,6 +1126,10 @@ func _on_reward_chosen(key: String) -> void:
 
 
 func _show_end() -> void:
+	# итоги кампании записываются в «Книгу службы» один раз
+	if not state.medals_recorded:
+		state.medals_recorded = true
+		state.earned_medals = ServiceBook.finish_campaign(state)
 	var p := Ui.panel(Ui.C_PAPER, Ui.C_INK, 2, 16 if mobile else 28)
 	p.custom_minimum_size = Vector2(_modal_w(800), 0)
 	var v := _vbox(6 if mobile else 8)
@@ -1083,6 +1166,7 @@ func _show_end() -> void:
 	var rows: Array = [
 		["Суток на заставе", "%d" % GameData.DAYS],
 		["Задержано нарушителей", "%d" % int(st.get("detained", 0))],
+		["Задержано автомобилей", "%d" % int(st.get("cars", 0))],
 		["Упущено нарушителей", "%d" % int(st.get("escaped", 0))],
 		["Изъято контрабанды", "%d руб." % int(st.get("contraband_rub", 0))],
 		["Изъято наркотиков", "%.1f кг" % float(st.get("drugs_kg", 0.0))],
@@ -1106,6 +1190,21 @@ func _show_end() -> void:
 		kl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		h.add_child(kl)
 		v.add_child(h)
+	# итоги для «Книги службы»: новые медали и лучший результат
+	if not state.earned_medals.is_empty():
+		var mnames: Array = []
+		for mid in state.earned_medals:
+			var mi: Dictionary = ServiceBook.medal_info(str(mid))
+			if not mi.is_empty():
+				mnames.append("★ " + str(mi.name))
+		var ml := Ui.label("Новые медали: " + ", ".join(mnames), 12.5 if mobile else 13.5, Ui.C_GOLD_DARK, "bold", true)
+		ml.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(ml)
+	if ServiceBook.campaigns > 0:
+		var career_line: String = "Книга службы: лучший результат %d (%s) · медалей %d из %d" % [int(round(ServiceBook.best_rating)), ServiceBook.word_for_rating(ServiceBook.best_rating), ServiceBook.medal_count(), GameData.MEDAL_ORDER.size()]
+		var cl := Ui.label(career_line, 11.5 if mobile else 12, Ui.C_INK_SOFT, "italic", true)
+		cl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(cl)
 	v.add_child(Ui.gap(2 if mobile else 4))
 	var bh := _hbox(8)
 	var bnew := Ui.button("НОВАЯ КАМПАНИЯ", "primary", 16 if mobile else 17, 46)
@@ -1857,14 +1956,16 @@ func _editor_map_click(tile: Vector2) -> void:
 				editor.note = "Достигнут предел точек маршрута (6)."
 			else:
 				editor.points.append(rp)
-	elif type in ["foot", "secret", "kpp"]:
+	elif type in ["foot", "mobile", "secret", "kpp"]:
 		# привязка к клеткам: куда бы ни пришёлся клик, точка ставится в центр клетки
 		var cell: Vector2 = MapData.snap_cell(tile)
-		if type == "foot":
+		if type in ["foot", "mobile"]:
 			if not state._valid_ground_point(cell):
 				editor.note = "Точка должна быть на суше, южнее линии границы."
 			elif not state.is_reachable_point(cell):
 				editor.note = "За рекой наряд не пройдёт — выберите клетку на нашем (западном) берегу."
+			elif type == "mobile" and state.map.dist_to_road(cell) > 1.0:
+				editor.note = "Мобильный дозор идёт по дорогам — выберите клетку не дальше 1 км от тракта."
 			elif editor.points.size() >= GameState.ROUTE_POINT_MAX:
 				editor.note = "Не более 6 точек маршрута."
 			elif editor.points.size() > 0 and (editor.points[editor.points.size() - 1] as Vector2) == cell:
@@ -1904,6 +2005,8 @@ func _refresh_editor_map_preview() -> void:
 			elif not state._valid_ground_point(pt):
 				valid_pts = false
 			elif not state.is_reachable_point(pt):
+				valid_pts = false
+			elif type == "mobile" and state.map.dist_to_road(pt) > 1.0:
 				valid_pts = false
 		if type == "kpp" and pts.size() == 1 and state.map.dist_to_road(pts[0]) > 0.95:
 			valid_pts = false
@@ -1970,7 +2073,7 @@ func _editor_info_text(type: String, pts: Array, timing: Dictionary, draft: Dict
 	if pts.size() > 0:
 		if bool(draft.get("route", {}).get("unreachable", false)):
 			return ""
-		if type == "foot":
+		if type in ["foot", "mobile"]:
 			var rt: float = float(draft.cycle_time)
 			if rt > 0.0:
 				info_txt = "Время рейда (застава → последняя точка): %s · цикл туда-обратно: %s." % [GameData.hours_text(rt), GameData.hours_text(rt * 2.0)]
@@ -1986,12 +2089,16 @@ func _editor_info_text(type: String, pts: Array, timing: Dictionary, draft: Dict
 				info_txt = "Касайтесь реки, чтобы добавить точки маршрута (лодка идёт по руслу)."
 			elif type == "foot":
 				info_txt = "Касайтесь клеток на карте — точки маршрута ставятся в центр клетки."
+			elif type == "mobile":
+				info_txt = "Касайтесь клеток у дороги — точки маршрута ставятся в центр клетки."
 			else:
 				info_txt = "Коснитесь клетки на карте — наряд встанет в её центр."
 		elif type == "boat":
 			info_txt = "Кликайте левой кнопкой мыши по реке, чтобы добавить точки маршрута (лодка идёт по руслу)."
 		elif type == "foot":
 			info_txt = "Кликайте по клеткам карты: каждая точка маршрута ставится в центр клетки."
+		elif type == "mobile":
+			info_txt = "Кликайте по клеткам у дороги: каждая точка маршрута ставится в центр клетки (не дальше 1 км от тракта)."
 		else:
 			info_txt = "Кликните по клетке карты — наряд встанет в её центр."
 	return info_txt
@@ -2069,7 +2176,7 @@ func _build_editor() -> void:
 		var ph := _hbox(6)
 		ph.add_child(Ui.label("МЕСТО И МАРШРУТ НА КАРТЕ", 11.5, Ui.C_INK_SOFT, "mono"))
 		ph.add_child(Ui.spacer(true))
-		if type in ["foot", "boat"]:
+		if type in ["foot", "boat", "mobile"]:
 			var pc := Ui.label("", 11, Ui.C_INK_SOFT, "mono")
 			ph.add_child(pc)
 			editor_ui["points_count"] = pc
@@ -2566,7 +2673,7 @@ func _notification(what: int) -> void:
 				state.save_game("auto")
 			request_refresh()
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
-		if overlay_kind in ["help", "glossary", "menu"]:
+		if overlay_kind in ["help", "glossary", "menu", "book"]:
 			_on_help_close()
 		elif overlay_kind == "":
 			if current_view == "editor":
@@ -2669,7 +2776,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	var key: int = event.keycode
 	if key == KEY_ESCAPE:
-		if overlay_kind in ["help", "glossary", "menu"]:
+		if overlay_kind in ["help", "glossary", "menu", "book"]:
 			_on_help_close()
 			get_viewport().set_input_as_handled()
 		elif overlay_kind == "" and current_view == "editor":
@@ -2788,6 +2895,9 @@ func _run_autoshot(dir: String) -> void:
 	_on_menu_pressed()
 	await _wait_frames(5)
 	await _shot(dir + "/02d_menu.png")
+	_show_service_book()
+	await _wait_frames(5)
+	await _shot(dir + "/02e_service_book.png")
 	_on_help_close()
 	await _wait_frames(4)
 	# редактор: пеший дозор
@@ -3083,6 +3193,16 @@ func _run_uitest() -> void:
 		await _click_ctrl(bm)
 		await _wait_frames(3)
 		_check(overlay_kind == "menu", "menu opened")
+		# «Книга службы» открывается из меню и возвращается в меню
+		var bbook: Button = _find_button(overlay_center, "КНИГА СЛУЖБЫ")
+		_check(bbook != null, "service book button present in menu")
+		if bbook != null:
+			await _click_ctrl(bbook)
+			await _wait_frames(3)
+			_check(overlay_kind == "book", "service book opened from menu")
+			await _click_ctrl(_find_button(overlay_center, "К МЕНЮ"))
+			await _wait_frames(3)
+			_check(overlay_kind == "menu", "service book returns to menu")
 		var snd_before: bool = Sfx.enabled
 		var bsnd: Button = _find_button(overlay_center, "ЗВУК:")
 		_check(bsnd != null, "sound toggle present in menu")
@@ -3131,6 +3251,31 @@ func _run_uitest() -> void:
 	await _click_panel(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
 	await _wait_frames(3)
 	_check(current_view == "editor" and editor.type == "foot", "editor opened with foot")
+	# 3а. мобильный дозор (УАЗ): тип наряда, привязка точек к дороге, отмена
+	var bmob: Button = _find_button(right_content, "Мобильный дозор")
+	_check(bmob != null, "mobile patrol type button present in editor")
+	if bmob != null:
+		await _click_ctrl(bmob)
+		await _wait_frames(3)
+		_check(editor.type == "mobile", "switched to mobile patrol")
+		await _click_map_tile(Vector2(3.4, 15.4))
+		await _wait_frames(2)
+		_check(editor.points.is_empty() and str(editor.note).contains("дорог"), "mobile patrol rejected a cell far from the road")
+		await _click_map_tile(Vector2(16.3, 6.3))
+		await _click_map_tile(Vector2(17.5, 8.3))
+		await _wait_frames(3)
+		_check(editor.points.size() == 2 and (editor.points[0] as Vector2) == Vector2(16.5, 6.5) and (editor.points[1] as Vector2) == Vector2(17.5, 8.5), "mobile route points snapped to road cells")
+		var mdraft: Dictionary = state.compute_plan_draft("mobile", editor.points, float(editor.start), float(editor.duration), int(editor.commander_id), int(editor.existing_id))
+		_check(mdraft.errors.is_empty() and bool(mdraft.team.driver), "mobile draft valid and driven (errors=%s)" % str(mdraft.errors))
+		var bmcancel: Button = _find_button(right_footer, "ОТМЕНА")
+		_check(bmcancel != null, "cancel button present in mobile editor")
+		if bmcancel != null:
+			await _click_ctrl(bmcancel)
+			await _wait_frames(3)
+		_check(current_view == "planning" and state.plans.is_empty(), "mobile editor cancelled without saving")
+		await _click_panel(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
+		await _wait_frames(3)
+		_check(current_view == "editor" and editor.type == "foot", "foot editor reopened after mobile check")
 	# клик по реке — должны получить отказ
 	await _click_map_tile(Vector2(28.6, 12.0))
 	_check(editor.points.is_empty() and str(editor.note) != "", "foot rejected river point")
@@ -3440,6 +3585,7 @@ func _run_uitest() -> void:
 	var days_done := 0
 	var rewards_seen := 0
 	var all_ok := true
+	var book_before: int = ServiceBook.campaigns
 	for day_idx in range(1, 13):
 		var guard := 0
 		while state.mode == "execution" and guard < 4000:
@@ -3504,6 +3650,7 @@ func _run_uitest() -> void:
 			await _click_ctrl(cont)
 			await _wait_frames(4)
 			_check(overlay_kind == "end" and state.mode == "end", "final end screen shown")
+			_check(state.medals_recorded and ServiceBook.campaigns == book_before + 1, "service book records the finished campaign (campaigns %d -> %d)" % [book_before, ServiceBook.campaigns])
 		else:
 			await _click_ctrl(cont)
 			await _wait_frames(4)
@@ -3542,6 +3689,7 @@ func _run_uitest() -> void:
 		await _wait_frames(4)
 		_check(state.mode == "planning" and state.day == 1 and overlay_kind == "", "new campaign restarts at day 1 planning")
 		_check(state.tutorial_step == 1 and state.upgrades.is_empty() and state.soldiers.size() == 21, "new campaign resets tutorial, upgrades and roster")
+		_check(state.earned_medals.is_empty() and not state.medals_recorded, "new campaign resets campaign medals state")
 		var bskip3: Button = _find_button(right_content, "Пропустить") if mobile else _find_button(right_content, "ПРОПУСТИТЬ ОБУЧЕНИЕ")
 		_check(bskip3 != null, "tutorial panel shown again in new campaign")
 		if bskip3 != null:

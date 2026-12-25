@@ -18,9 +18,11 @@ func _draw() -> void:
 	var tr: float = 8.0 if compact else 9.0
 	var gap: float = 8.0 if compact else 16.0
 	var items: Array = []
-	for key in ["foot", "secret", "kpp", "boat", "reserve"]:
+	var short_names := {"boat": "Лодка", "mobile": "Моб.", "reserve": "Резерв"}
+	for key in ["foot", "secret", "kpp", "boat", "mobile", "reserve"]:
 		var t: Dictionary = GameData.PATROL_TYPES[key]
-		items.append({"kind": "token", "color": t.color, "letter": t.letter, "text": t.short})
+		var nm: String = str(short_names.get(key, t.short)) if compact else str(t.short)
+		items.append({"kind": "token", "color": t.color, "letter": t.letter, "text": nm})
 	for it in items:
 		x = _token_item(x, y, it.color, it.letter, it.text, fl, tr, gap)
 	x = _ring_item(x, y, "?", "Тревога" if not compact else "", fl, tr, gap)

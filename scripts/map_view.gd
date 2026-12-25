@@ -615,12 +615,15 @@ func _draw_plan_routes() -> void:
 				if bpath.size() >= 2:
 					_draw_path_dashed(bpath, Color(0.15, 0.36, 0.58, 0.9 if sel else 0.45), 3.0 if sel else 2.0)
 				_plan_markers(p, sel)
-			elif p.type == "foot":
+			elif p.type in ["foot", "mobile"]:
 				var fpath: Array = _get_route_path(p)
 				if fpath.size() >= 2:
-					_draw_path_solid(fpath, Color(0.15, 0.25, 0.16, 0.82) if sel else Color(0.15, 0.25, 0.16, 0.38), 3.4 if sel else 2.2)
+					if p.type == "mobile":
+						_draw_path_solid(fpath, Color(0.42, 0.33, 0.10, 0.88) if sel else Color(0.42, 0.33, 0.10, 0.42), 3.6 if sel else 2.3)
+					else:
+						_draw_path_solid(fpath, Color(0.15, 0.25, 0.16, 0.82) if sel else Color(0.15, 0.25, 0.16, 0.38), 3.4 if sel else 2.2)
 				if sel:
-					_draw_waypoints(p.points, Color(0.15, 0.25, 0.16, 0.95))
+					_draw_waypoints(p.points, Color(0.42, 0.33, 0.10, 0.95) if p.type == "mobile" else Color(0.15, 0.25, 0.16, 0.95))
 				_plan_markers(p, sel)
 			else:
 				var pt: Vector2 = p.points[0] if p.points.size() > 0 else MapData.OUTPOST
@@ -643,12 +646,15 @@ func _draw_plan_routes() -> void:
 			var ring2: float = _ring_radius_exec(p)
 			_draw_fill_circle(to_px(p.pos), ring2 * _tp, Color(0.85, 0.70, 0.28, 0.11))
 			_draw_dashed_circle(to_px(p.pos), ring2 * _tp, Color(0.55, 0.42, 0.12, 0.75), 2.0)
-			if p.type == "foot" and p.run_seq.size() >= 2:
+			if p.type in ["foot", "mobile"] and p.run_seq.size() >= 2:
 				var seq: Array = p.run_seq.duplicate()
 				seq.append(seq[0])
 				var ppath: Array = _get_seq_path(p, seq)
 				if ppath.size() >= 2:
-					_draw_path_dashed(ppath, Color(0.15, 0.22, 0.14, 0.38), 2.0)
+					if p.type == "mobile":
+						_draw_path_dashed(ppath, Color(0.42, 0.33, 0.10, 0.5), 2.2)
+					else:
+						_draw_path_dashed(ppath, Color(0.15, 0.22, 0.14, 0.38), 2.0)
 			elif p.type == "boat" and p.points.size() >= 2:
 				var bp: Array = _get_route_path(p)
 				if bp.size() >= 2:
@@ -685,14 +691,14 @@ func _get_seq_path(p: Dictionary, seq: Array) -> Array:
 
 
 func _approx_ring(p: Dictionary) -> float:
-	var base: float = {"foot": 2.2, "secret": 3.0, "kpp": 1.95, "boat": 1.9, "reserve": 1.7}.get(p.type, 2.0)
+	var base: float = {"foot": 2.2, "secret": 3.0, "kpp": 1.95, "boat": 1.9, "reserve": 1.7, "mobile": 2.4}.get(p.type, 2.0)
 	if p.type == "secret":
 		base *= 1.15
 	return base
 
 
 func _ring_radius_exec(p: Dictionary) -> float:
-	var base: float = {"foot": 2.2, "secret": 3.0, "kpp": 1.9, "boat": 1.9, "reserve": 1.8}.get(p.type, 2.0)
+	var base: float = {"foot": 2.2, "secret": 3.0, "kpp": 1.9, "boat": 1.9, "reserve": 1.8, "mobile": 2.5}.get(p.type, 2.0)
 	if p.type == "reserve" and p.state == "reserve_idle":
 		base = 1.5
 	if p.type == "kpp" and p.state == "post":
@@ -911,7 +917,7 @@ func _draw_editor_preview() -> void:
 		var col := Color(0.78, 0.55, 0.12, 0.95) if valid else Color(0.70, 0.22, 0.15, 0.85)
 		if type == "boat":
 			_draw_path_dashed(route, col, 3.4)
-		elif type == "foot":
+		elif type in ["foot", "mobile"]:
 			_draw_path_solid(route, col, 3.4)
 		else:
 			_draw_path_dashed(route, Color(0.2, 0.25, 0.18, 0.6), 2.0)
