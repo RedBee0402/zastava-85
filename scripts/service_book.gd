@@ -15,6 +15,7 @@ static var total_contraband: int = 0
 static var total_armed: int = 0
 static var total_cars: int = 0
 static var medals: Array = []
+static var last_difficulty: String = "normal"
 static var _loaded: bool = false
 
 
@@ -37,6 +38,9 @@ static func load_book() -> void:
 	if raw is Array:
 		for m in raw:
 			medals.append(str(m))
+	var d: String = str(cf.get_value("prefs", "difficulty", "normal"))
+	if GameData.DIFFICULTIES.has(d):
+		last_difficulty = d
 
 
 static func save_book() -> void:
@@ -51,6 +55,7 @@ static func save_book() -> void:
 	cf.set_value("career", "total_armed", total_armed)
 	cf.set_value("career", "total_cars", total_cars)
 	cf.set_value("career", "medals", medals)
+	cf.set_value("prefs", "difficulty", last_difficulty)
 	cf.save(PATH)
 
 

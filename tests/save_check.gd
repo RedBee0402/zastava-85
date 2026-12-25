@@ -570,6 +570,144 @@ func _initialize() -> void:
 	var fresh2: Array = ServiceBook.finish_campaign(mstate)
 	_check(fresh2.is_empty() and ServiceBook.campaigns == 4, "repeated campaign adds no duplicate medals")
 
+	# ---------- 13. Волна 3: сложность кампании, гроза и метель, задача дня
+	var d_easy := GameState.new(MapData.new(1985))
+	d_easy.start_campaign(11, "easy")
+	_check(d_easy.difficulty == "easy" and d_easy.difficulty_name() == "Учебная" and is_equal_approx(d_easy.rating, 60.0), "easy difficulty starts at 60 (%.0f)" % d_easy.rating)
+	_check(is_equal_approx(d_easy.penalty_mult(), 0.75), "easy difficulty softens penalties by 25%")
+	var d_norm := GameState.new(MapData.new(1985))
+	d_norm.start_campaign(11)
+	_check(d_norm.difficulty == "normal" and is_equal_approx(d_norm.rating, 50.0) and is_equal_approx(d_norm.penalty_mult(), 1.0), "default difficulty is normal (start 50)")
+	var d_hard := GameState.new(MapData.new(1985))
+	d_hard.start_campaign(11, "hard")
+	_check(d_hard.difficulty == "hard" and d_hard.difficulty_name() == "Напряжённая" and is_equal_approx(d_hard.rating, 42.0) and is_equal_approx(d_hard.penalty_mult(), 1.25), "hard difficulty starts at 42 and raises penalties by 25%")
+	for pair in [[d_easy, -4], [d_norm, -5], [d_hard, -6]]:
+		var dst: GameState = pair[0]
+		var vpen: Dictionary = dst._make_violator({"type": "lone", "sector": 1, "time": 100.0, "period": "day"})
+		dst.violators = [vpen]
+		dst.mode = "execution"
+		dst.day_time = 100.0
+		dst._escape(vpen, "тест")
+		_check(int(vpen.points) == int(pair[1]), "escape penalty on %s difficulty = %d (got %d)" % [dst.difficulty, int(pair[1]), int(vpen.points)])
+	var cnts := {}
+	for dd in ["easy", "normal", "hard"]:
+		var ds := GameState.new(MapData.new(1985))
+		ds.start_campaign(77, dd)
+		ds.day = 7
+		ds.violators = []
+		ds.false_alarm_schedule = []
+		ds.events_today = []
+		ds.inspection_pending = false
+		ds.uaz_ready_t = 0.0
+		ds.boat_ready_t = 0.0
+		ds.intel_boost = false
+		ds._generate_day()
+		cnts[dd] = ds.violators.size()
+		if dd == "hard":
+			ds.save_game("slot3")
+	_check(int(cnts["easy"]) == 3 and int(cnts["normal"]) == 3 and int(cnts["hard"]) == 4, "hard difficulty adds an extra violator from day 7 (easy=%d normal=%d hard=%d)" % [int(cnts["easy"]), int(cnts["normal"]), int(cnts["hard"])])
+	var d_load := GameState.new(MapData.new(1985))
+	_check(d_load.load_game("slot3") and d_load.difficulty == "hard" and d_load.difficulty_name() == "Напряжённая", "difficulty is stored in the save and restored")
+	# гроза и метель
+	_check(is_equal_approx(float(GameData.WEATHER.storm.vis), 0.66) and is_equal_approx(float(GameData.WEATHER.storm.trace_life), 55.0), "storm weather constants (vis 0.66, trace 55)")
+	_check(is_equal_approx(float(GameData.WEATHER.blizzard.vis), 0.60) and is_equal_approx(float(GameData.WEATHER.blizzard.trace_life), 300.0), "blizzard weather constants (vis 0.60, trace 300)")
+	var wscan := {}
+	for seed_val in range(1, 41):
+		var ws := GameState.new(MapData.new(1985))
+		ws.start_campaign(seed_val)
+		for dd2 in range(1, 13):
+			var ww: String = ws.weather
+			if ww == "storm":
+				wscan["storm"] = true
+				if dd2 >= 9 or dd2 == 1:
+					wscan["storm_late"] = true
+			if ww == "blizzard":
+				wscan["blizzard"] = true
+				if dd2 <= 4:
+					wscan["blizzard_early"] = true
+			if dd2 == 1 and ww != "clear":
+				wscan["day1_not_clear"] = true
+			if dd2 < 12:
+				ws.day += 1
+				ws._build_weather()
+	_check(wscan.has("storm") and not wscan.has("storm_late"), "storm occurs only in days 2-8 (%s)" % str(wscan.keys()))
+	_check(wscan.has("blizzard") and not wscan.has("blizzard_early") and not wscan.has("day1_not_clear"), "blizzard occurs from day 5; day 1 stays clear")
+	var wc := GameState.new(MapData.new(1985))
+	wc.start_campaign(3)
+	wc.day = 9
+	wc.weather = "blizzard"
+	_check(wc.has_snow_cover(), "blizzard gives snow cover even before day 9")
+	wc.day = 3
+	wc.weather = "storm"
+	_check(not wc.has_snow_cover(), "storm does not give snow cover")
+	# задачи дня
+	var tsk0 := GameState.new(MapData.new(1985))
+	tsk0.start_campaign(5)
+	_check(str(tsk0.daily_task.get("id", "")) == "catch_one" and int(tsk0.daily_task.get("bonus", 0)) == 3, "day 1 daily task is catch-one (+3)")
+	var tdone_state := GameState.new(MapData.new(1985))
+	tdone_state.start_campaign(5)
+	tdone_state.violators = []
+	tdone_state.false_alarm_schedule = []
+	tdone_state.start_day()
+	tdone_state.day_stats.detained = 1
+	tdone_state.day_time = GameState.DAY_LEN
+	tdone_state._finish_day()
+	_check(tdone_state.mode == "debrief" and int(tdone_state.day_summary.task.done) == 1 and is_equal_approx(tdone_state.rating, 58.0), "completed daily task adds +3 (rating=%.0f, order +5 included)" % tdone_state.rating)
+	var tfail_state := GameState.new(MapData.new(1985))
+	tfail_state.start_campaign(5)
+	tfail_state.violators = []
+	tfail_state.false_alarm_schedule = []
+	tfail_state.start_day()
+	tfail_state.day_time = GameState.DAY_LEN
+	tfail_state._finish_day()
+	_check(tfail_state.mode == "debrief" and int(tfail_state.day_summary.task.done) == 0 and is_equal_approx(tfail_state.rating, 55.0), "failed daily task gives no bonus and no penalty (rating=%.0f)" % tfail_state.rating)
+	var tev := GameState.new(MapData.new(1985))
+	tev.start_campaign(5)
+	tev.day_stats.detained = 1
+	tev.daily_task = {"id": "catch_one", "bonus": 3, "text": "", "done": -1}
+	var t_ok: bool = tev._task_done()
+	tev.daily_task = {"id": "catch_two", "bonus": 4, "text": "", "done": -1}
+	var t_no: bool = tev._task_done()
+	tev.day_stats.detained = 2
+	var t_ok2: bool = tev._task_done()
+	_check(t_ok and not t_no and t_ok2, "catch-one and catch-two task conditions")
+	tev.daily_task = {"id": "no_night_escape", "bonus": 4, "text": "", "done": -1}
+	tev.violators = [
+		{"type": "lone", "period": "night", "result": "escaped", "sector": 1},
+		{"type": "decoy", "period": "day", "result": "escaped", "sector": 2},
+	]
+	var n_fail: bool = tev._task_done()
+	tev.violators[0].result = "detained"
+	var n_ok: bool = tev._task_done()
+	_check(not n_fail and n_ok, "no-night-escape task ignores day and decoy violators")
+	tev.daily_task = {"id": "sector_clean", "sector": 2, "bonus": 3, "text": "", "done": -1}
+	tev.violators = [
+		{"type": "lone", "period": "day", "result": "escaped", "sector": 2},
+		{"type": "contraband", "period": "day", "result": "detained", "sector": 3},
+	]
+	var s_fail: bool = tev._task_done()
+	tev.violators[0].sector = 4
+	var s_ok: bool = tev._task_done()
+	tev.violators.append({"type": "decoy", "period": "day", "result": "escaped", "sector": 2})
+	var s_ok2: bool = tev._task_done()
+	_check(not s_fail and s_ok and s_ok2, "sector-clean task checks only its sector and ignores decoys")
+	var tsk_seen := {}
+	for seed_val in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]:
+		var tscan := GameState.new(MapData.new(1985))
+		tscan.start_campaign(seed_val)
+		for dd3 in range(1, 13):
+			tsk_seen[str(tscan.daily_task.get("id", ""))] = true
+			if dd3 < 12:
+				tscan.day += 1
+				tscan.setup_day()
+	_check(tsk_seen.size() >= 3 and tsk_seen.has("catch_one") and tsk_seen.has("catch_two"), "several daily task kinds occur across campaigns (%s)" % str(tsk_seen.keys()))
+	var ts1 := GameState.new(MapData.new(1985))
+	ts1.start_campaign(21)
+	ts1.save_game("slot3")
+	var ts2 := GameState.new(MapData.new(1985))
+	ts2.load_game("slot3")
+	_check(ts2.daily_task == ts1.daily_task and not ts2.daily_task.is_empty(), "daily task is stored in the save and restored (%s)" % str(ts2.daily_task.get("id", "")))
+
 	for slot in ["slot2", "slot3"]:
 		sv.delete_save(slot)
 	print("SAVE CHECK: pass=%d fail=%d" % [_pass, _fail])

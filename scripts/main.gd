@@ -99,6 +99,8 @@ func _ready() -> void:
 		if OS.has_feature("mobile"):
 			DisplayServer.screen_set_keep_on(true)
 	state = GameState.new()
+	if GameData.DIFFICULTIES.has(ServiceBook.last_difficulty):
+		state.difficulty = ServiceBook.last_difficulty
 	_build_root()
 	map_view.setup(state)
 	resized.connect(_on_root_resized)
@@ -569,6 +571,22 @@ func _show_intro() -> void:
 	v.add_child(body)
 	v.add_child(Ui.gap(2))
 	v.add_child(Ui.hline(Ui.C_INK_FAINT))
+	# выбор сложности кампании
+	var drow := HBoxContainer.new()
+	drow.add_theme_constant_override("separation", 5)
+	drow.alignment = BoxContainer.ALIGNMENT_CENTER
+	var dlbl := Ui.label("СЛОЖНОСТЬ:", 10.5, Ui.C_INK_SOFT, "mono")
+	dlbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	drow.add_child(dlbl)
+	for dkey in GameData.DIFFICULTY_ORDER:
+		var dinfo: Dictionary = GameData.DIFFICULTIES[dkey]
+		var dbtn := Ui.button(str(dinfo.name), "primary" if str(dkey) == state.difficulty else "ghost", 12 if mobile else 13, 36)
+		dbtn.pressed.connect(_on_difficulty_chosen.bind(str(dkey)))
+		drow.add_child(dbtn)
+	v.add_child(drow)
+	var ddesc := Ui.label(str(GameData.DIFFICULTIES.get(state.difficulty, {}).get("desc", "")), 11.5 if mobile else 12.5, Ui.C_INK_SOFT, "italic", true)
+	ddesc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(ddesc)
 	var ctrl_txt: String = "Касание — выбрать наряд или указать точку. Справка — кнопка «?» вверху." if mobile else "ПРОБЕЛ — пауза/продолжить · 1–5 — скорость ×1/×2/×4/×8/×16 · ЛКМ — выбрать наряд или указать точку · ПКМ — отмена"
 	var ctrl := Ui.label(ctrl_txt, 11 if mobile else 12, Ui.C_INK_SOFT, "mono")
 	ctrl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -590,9 +608,21 @@ func _show_intro() -> void:
 	_set_modal(p, "intro")
 
 
+func _on_difficulty_chosen(d: String) -> void:
+	if not GameData.DIFFICULTIES.has(d):
+		return
+	state.difficulty = d
+	if overlay_kind == "intro":
+		_show_intro()
+	else:
+		request_refresh()
+
+
 func _on_intro_start() -> void:
 	_hide_modal()
 	state.start_campaign()
+	ServiceBook.last_difficulty = state.difficulty
+	ServiceBook.save_book()
 	state.save_game("auto")
 	current_view = "planning"
 	selected_plan_id = -1
@@ -996,6 +1026,14 @@ func _show_debrief() -> void:
 	od.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	c.add_child(od)
 
+	# задача дня
+	var tsk: Dictionary = s.get("task", {})
+	if not tsk.is_empty():
+		var tdone: bool = int(tsk.get("done", 0)) == 1
+		var ttxt: String = "Задача дня: %s — %s" % [str(tsk.get("text", "")), ("выполнена, +%d к оценке" % int(tsk.get("bonus", 0))) if tdone else "не выполнена (штрафа нет)"]
+		var tl := Ui.label(ttxt, 13.5, C_GREEN_DARKEN if tdone else Ui.C_INK_SOFT, "bold", true)
+		c.add_child(tl)
+
 	# начисления и списания
 	c.add_child(Ui.hline(Ui.C_INK_FAINT))
 	c.add_child(Ui.label("НАЧИСЛЕНИЯ И СПИСАНИЯ", 12, Ui.C_INK_SOFT, "bold"))
@@ -1165,6 +1203,7 @@ func _show_end() -> void:
 	var st: Dictionary = state.stats
 	var rows: Array = [
 		["Суток на заставе", "%d" % GameData.DAYS],
+		["Сложность", state.difficulty_name()],
 		["Задержано нарушителей", "%d" % int(st.get("detained", 0))],
 		["Задержано автомобилей", "%d" % int(st.get("cars", 0))],
 		["Упущено нарушителей", "%d" % int(st.get("escaped", 0))],
@@ -1222,6 +1261,8 @@ func _show_end() -> void:
 func _on_new_campaign() -> void:
 	_hide_modal()
 	state.start_campaign()
+	ServiceBook.last_difficulty = state.difficulty
+	ServiceBook.save_book()
 	state.save_game("auto")
 	current_view = "planning"
 	selected_plan_id = -1
@@ -1515,7 +1556,10 @@ func _build_planning() -> void:
 	secret.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	h.add_child(secret)
 	right_header.add_child(h)
-	right_header.add_child(Ui.label("День %d из %d · %s" % [state.day, GameData.DAYS, GameData.date_text(state.day)], 12, Ui.C_INK_SOFT, "body"))
+	var day_sub: String = "День %d из %d · %s" % [state.day, GameData.DAYS, GameData.date_text(state.day)]
+	if state.difficulty != "normal":
+		day_sub += " · сложность «%s»" % str(GameData.DIFFICULTIES[state.difficulty].short)
+	right_header.add_child(Ui.label(day_sub, 12, Ui.C_INK_SOFT, "body"))
 	if not state.upgrades.is_empty():
 		var ups: Array = []
 		for k in state.upgrades:
@@ -1552,6 +1596,10 @@ func _build_planning() -> void:
 				"warn":
 					ec = Ui.C_GOLD_DARK
 			bv.add_child(Ui.label("• " + str(ev.get("text", "")), 12.5, ec, "body", true))
+	if not state.daily_task.is_empty():
+		bv.add_child(Ui.hline(Ui.C_INK_FAINT))
+		bv.add_child(Ui.label("ЗАДАЧА ДНЯ", 10.5, Ui.C_INK_SOFT, "mono"))
+		bv.add_child(Ui.label("%s Награда: +%d к оценке, штрафа за невыполнение нет." % [str(state.daily_task.get("text", "")), int(state.daily_task.get("bonus", 0))], 12.5, Ui.C_GOLD_DARK, "bold", true))
 	right_content.add_child(brief)
 
 	# наряды
@@ -2974,6 +3022,8 @@ func _run_autoshot(dir: String) -> void:
 	# проматываем оставшиеся сутки без нарядов, чтобы снять финальный экран
 	var reward_shot: bool = false
 	var snow_shot: bool = false
+	var storm_shot: bool = false
+	var blizzard_shot: bool = false
 	for i in range(11):
 		_on_debrief_continue()
 		await _wait_frames(2)
@@ -2987,6 +3037,14 @@ func _run_autoshot(dir: String) -> void:
 			await _wait_frames(2)
 		if state.mode == "end":
 			break
+		if state.day == 8 and not storm_shot:
+			# гроза: ливень, молнии и тёмная засветка на карте
+			storm_shot = true
+			state.weather = "storm"
+			_reset_scroll = true
+			_do_refresh()
+			await _wait_frames(160)
+			await _shot(dir + "/10a_storm.png")
 		if state.day >= 9 and not snow_shot:
 			snow_shot = true
 			if state.weather != "snow":
@@ -2995,6 +3053,12 @@ func _run_autoshot(dir: String) -> void:
 			_do_refresh()
 			await _wait_frames(6)
 			await _shot(dir + "/10_winter_snow.png")
+			if not blizzard_shot:
+				blizzard_shot = true
+				state.weather = "blizzard"
+				_do_refresh()
+				await _wait_frames(6)
+				await _shot(dir + "/10b_blizzard.png")
 		_on_start_day_pressed()
 		state.speed = 0
 		var g: int = 0
@@ -3020,6 +3084,16 @@ func _find_button(node: Node, prefix: String) -> Button:
 		return node
 	for c in node.get_children():
 		var r: Button = _find_button(c, prefix)
+		if r != null:
+			return r
+	return null
+
+
+func _find_label(node: Node, prefix: String) -> Label:
+	if node is Label and (node as Label).text.begins_with(prefix) and (node as Label).is_visible_in_tree():
+		return node
+	for c in node.get_children():
+		var r: Label = _find_label(c, prefix)
 		if r != null:
 			return r
 	return null
@@ -3155,18 +3229,33 @@ func _press_key(keycode: int) -> void:
 func _run_uitest() -> void:
 	_uitest_active = true
 	await _wait_frames(4)
-	# 1. титульный экран
+	# 1. титульный экран: выбор сложности и старт
+	var b_easy: Button = _find_button(overlay_center, "Учебная")
+	_check(b_easy != null, "intro has difficulty selector")
+	if b_easy != null:
+		await _click_ctrl(b_easy)
+		await _wait_frames(3)
+		_check(state.difficulty == "easy" and overlay_kind == "intro", "easy difficulty selected on intro")
+		var b_normal: Button = _find_button(overlay_center, "Обычная")
+		_check(b_normal != null, "normal difficulty button present")
+		if b_normal != null:
+			await _click_ctrl(b_normal)
+			await _wait_frames(3)
+		_check(state.difficulty == "normal" and overlay_kind == "intro", "normal difficulty restored")
 	var b := _find_button(overlay_center, "ПРИНЯТЬ")
 	_check(b != null, "intro button exists")
 	await _click_ctrl(b)
 	await _wait_frames(3)
 	_check(state.mode == "planning" and overlay_kind == "", "campaign started, planning view")
+	_check(state.difficulty == "normal", "campaign runs on normal difficulty")
+	_check(not state.daily_task.is_empty() and str(state.daily_task.get("id", "")) == "catch_one", "day 1 has a daily task")
 	_check(speed_box.visible == false, "speed box hidden in planning")
 	_check(current_view == "planning", "current view planning")
-	# 1а. обучение: первый шаг виден в планировании
+	# 1а. обучение: первый шаг и задача дня видны в планировании
 	_check(state.tutorial_step == 1, "tutorial starts at step 1")
 	var bskip: Button = _find_button(right_content, "Пропустить") if mobile else _find_button(right_content, "ПРОПУСТИТЬ ОБУЧЕНИЕ")
 	_check(bskip != null, "tutorial panel with skip button shown in planning")
+	_check(_find_label(right_content, "ЗАДАЧА ДНЯ") != null, "daily task block shown in planning brief")
 	# 2. справка и словарь
 	var bh: Button = _find_button(self, "?") if mobile else _find_button(self, "СПРАВКА")
 	_check(bh != null, "help button exists")
@@ -3641,8 +3730,7 @@ func _run_uitest() -> void:
 			print("FAIL  debrief overlay missing on day ", day_idx, " kind=", overlay_kind)
 			break
 		if day_idx == 1:
-			# проверим, что наряд выдвигался по клику и карта обновилась
-			pass
+			_check(_find_label(overlay_center, "Задача дня:") != null, "daily task result shown in debrief")
 		var cont := _find_button(overlay_center, "К ПЛАНИРОВАНИЮ")
 		if cont == null:
 			cont = _find_button(overlay_center, "ИТОГОВАЯ ОЦЕНКА")
@@ -3650,6 +3738,7 @@ func _run_uitest() -> void:
 			await _click_ctrl(cont)
 			await _wait_frames(4)
 			_check(overlay_kind == "end" and state.mode == "end", "final end screen shown")
+			_check(_find_label(overlay_center, "Сложность") != null, "end screen shows campaign difficulty")
 			_check(state.medals_recorded and ServiceBook.campaigns == book_before + 1, "service book records the finished campaign (campaigns %d -> %d)" % [book_before, ServiceBook.campaigns])
 		else:
 			await _click_ctrl(cont)

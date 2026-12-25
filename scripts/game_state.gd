@@ -19,6 +19,8 @@ var mode: String = "intro"
 var speed: int = 0
 var day: int = 1
 var rating: float = 50.0
+var difficulty: String = "normal"
+var daily_task: Dictionary = {}     # задача дня: {"id", "text", "bonus", "done", ...}
 var day_time: float = 0.0
 var weather: String = "clear"
 var priority_sector: int = 2
@@ -82,8 +84,20 @@ func boat_speed() -> float:
 	return MapData.BOAT_SPEED * (1.2 if has_upgrade("boat_motor") else 1.0)
 
 
+func difficulty_info() -> Dictionary:
+	return GameData.DIFFICULTIES.get(difficulty, GameData.DIFFICULTIES["normal"])
+
+
+func difficulty_name() -> String:
+	return str(difficulty_info().name)
+
+
+func penalty_mult() -> float:
+	return float(difficulty_info().penalty_mult)
+
+
 func has_snow_cover() -> bool:
-	return weather == "snow" or day >= 9
+	return weather in ["snow", "blizzard"] or day >= 9
 
 
 func _init(map_data: MapData = null) -> void:
@@ -97,13 +111,18 @@ func _empty_stats() -> Dictionary:
 		"contraband_rub": 0, "drugs_kg": 0.0, "fish_kg": 0.0, "armed": 0, "cars": 0, "order_done_days": 0}
 
 
-func start_campaign(seed_val: int = -1) -> void:
+func start_campaign(seed_val: int = -1, diff: String = "") -> void:
+	if diff != "" and GameData.DIFFICULTIES.has(diff):
+		difficulty = diff
+	if not GameData.DIFFICULTIES.has(difficulty):
+		difficulty = "normal"
 	if seed_val >= 0:
 		rng.seed = seed_val
 	else:
 		rng.randomize()
 	day = 1
-	rating = 50.0
+	rating = float(GameData.DIFFICULTIES[difficulty].start_rating)
+	daily_task = {}
 	speed = 0
 	soldiers = GameData.make_roster()
 	for s in soldiers:
@@ -151,6 +170,7 @@ func setup_day() -> void:
 	uaz_ready_t = 0.0
 	boat_ready_t = 0.0
 	intel_boost = false
+	daily_task = {}
 	_build_weather()
 	# раненые и больные выздоравливают (с «фельдшером» — вдвое быстрее)
 	if day > 1:
@@ -170,35 +190,43 @@ func _build_weather() -> void:
 		return
 	var roll: float = rng.randf()
 	if day <= 4:
-		# ранняя осень: дожди и туманы, без снега
-		if roll < 0.36:
-			weather = "clear"
-		elif roll < 0.66:
-			weather = "cloudy"
-		elif roll < 0.86:
-			weather = "rain"
-		else:
-			weather = "fog"
-	elif day <= 8:
-		# поздняя осень: возможен первый снег
+		# ранняя осень: дожди и туманы, иногда гроза; снега не бывает
 		if roll < 0.30:
 			weather = "clear"
-		elif roll < 0.55:
+		elif roll < 0.56:
 			weather = "cloudy"
-		elif roll < 0.70:
+		elif roll < 0.78:
 			weather = "rain"
-		elif roll < 0.82:
+		elif roll < 0.91:
 			weather = "fog"
 		else:
-			weather = "snow"
-	else:
-		# зима: снежный покров, снегопады и морозные ясные дни
-		if roll < 0.28:
+			weather = "storm"
+	elif day <= 8:
+		# поздняя осень: первый снег, метели и последние грозы
+		if roll < 0.26:
 			weather = "clear"
 		elif roll < 0.48:
 			weather = "cloudy"
-		elif roll < 0.86:
+		elif roll < 0.61:
+			weather = "rain"
+		elif roll < 0.74:
+			weather = "fog"
+		elif roll < 0.83:
+			weather = "storm"
+		elif roll < 0.93:
 			weather = "snow"
+		else:
+			weather = "blizzard"
+	else:
+		# зима: снежный покров, снегопады, метели и морозные ясные дни
+		if roll < 0.22:
+			weather = "clear"
+		elif roll < 0.40:
+			weather = "cloudy"
+		elif roll < 0.64:
+			weather = "snow"
+		elif roll < 0.82:
+			weather = "blizzard"
 		else:
 			weather = "fog"
 
@@ -228,7 +256,7 @@ func _generate_events() -> void:
 		cands.append("repair")
 	if day >= 2 and rng.randf() < 0.20:
 		cands.append("intel")
-	if day >= 5 and day <= 11 and weather != "snow" and rng.randf() < 0.18:
+	if day >= 5 and day <= 11 and weather not in ["snow", "blizzard"] and rng.randf() < 0.18:
 		cands.append("snow")
 	while cands.size() > 2:
 		cands.pop_back()
@@ -318,6 +346,8 @@ func _gen_time_for(type: String, period: String) -> float:
 
 func _generate_day() -> void:
 	var count: int = int(DAY_COUNTS[clampi(day - 1, 0, DAY_COUNTS.size() - 1)])
+	if difficulty == "hard" and day >= int(difficulty_info().extra_from_day):
+		count += 1   # напряжённая сложность: с 7-х суток на одного нарушителя больше
 	var slots: Array = []   # [type, period]
 	var used := {"poachers": 0, "armed": 0, "decoy": 0, "car": 0}
 	if day == 1:
@@ -381,7 +411,7 @@ func _generate_day() -> void:
 	var fa_count: int = 0
 	if day > 1:
 		fa_count = 1
-		if weather in ["rain", "fog", "snow"] or day >= 7:
+		if weather in ["rain", "fog", "snow", "storm", "blizzard"] or day >= 7:
 			fa_count = 2
 	var enabled_sensors: Array = []
 	for si in range(MapData.SENSORS_X.size()):
@@ -391,7 +421,57 @@ func _generate_day() -> void:
 		if enabled_sensors.is_empty():
 			break
 		false_alarm_schedule.append({"t": rng.randf_range(45.0, 1395.0), "sensor": int(enabled_sensors[rng.randi_range(0, enabled_sensors.size() - 1)]), "fired": false})
+	_generate_daily_task(count)
 	_make_brief()
+
+
+## Дополнительная задача дня (без штрафа за невыполнение, с прибавкой к оценке).
+func _generate_daily_task(count: int) -> void:
+	if day <= 1:
+		daily_task = {"id": "catch_one", "bonus": 3, "text": "Задержать хотя бы одного нарушителя.", "done": -1}
+		return
+	var has_night := false
+	for v in violators:
+		if v.type != "decoy" and v.period == "night":
+			has_night = true
+	var roll: float = rng.randf()
+	if count >= 2 and roll < 0.35:
+		daily_task = {"id": "catch_two", "bonus": 4, "text": "Задержать за сутки не менее двух нарушителей.", "done": -1}
+	elif has_night and roll < 0.62:
+		daily_task = {"id": "no_night_escape", "bonus": 4, "text": "Не допустить прорыва нарушителей в тёмное время суток.", "done": -1}
+	elif roll < 0.84:
+		var cands: Array = []
+		for v in violators:
+			if v.type != "decoy" and not cands.has(int(v.sector)):
+				cands.append(int(v.sector))
+		if cands.is_empty():
+			daily_task = {"id": "catch_one", "bonus": 3, "text": "Задержать хотя бы одного нарушителя.", "done": -1}
+		else:
+			var sec: int = int(cands[rng.randi_range(0, cands.size() - 1)])
+			daily_task = {"id": "sector_clean", "sector": sec, "bonus": 3, "text": "Не допустить прорыва нарушителей в секторе №%d." % sec, "done": -1}
+	else:
+		daily_task = {"id": "catch_one", "bonus": 3, "text": "Задержать хотя бы одного нарушителя.", "done": -1}
+
+
+## Выполнена ли задача дня (считается в конце суток).
+func _task_done() -> bool:
+	var id: String = str(daily_task.get("id", ""))
+	match id:
+		"catch_one":
+			return int(day_stats.detained) >= 1
+		"catch_two":
+			return int(day_stats.detained) >= 2
+		"no_night_escape":
+			for v in violators:
+				if v.type != "decoy" and v.period == "night" and v.result == "escaped":
+					return false
+			return true
+		"sector_clean":
+			for v in violators:
+				if v.type != "decoy" and int(v.sector) == int(daily_task.get("sector", -1)) and v.result == "escaped":
+					return false
+			return true
+	return false
 
 
 func _compute_trace_pts(path: Array) -> Array:
@@ -2171,7 +2251,9 @@ func _escape(v: Dictionary, text: String) -> void:
 	v.state = "escaped"
 	v.result = "escaped"
 	var info: Dictionary = GameData.VIOLATORS[v.type]
-	v.points = -int(info.penalty)
+	v.points = -int(round(float(info.penalty) * penalty_mult()))
+	if v.type != "decoy" and int(info.penalty) > 0:
+		v.points = -maxi(1, -int(v.points))
 	v.result_text = text
 	if v.type != "decoy":
 		_apply_points(v.points, "Упущен: %s (сектор №%d)" % [info.name, v.sector])
@@ -2226,6 +2308,10 @@ func _raise_trace_alert(tr: Dictionary, p: Dictionary, age: float) -> void:
 	var limit: float = 120.0 if p.dog else 75.0
 	if weather == "rain":
 		limit *= 0.6
+	elif weather == "storm":
+		limit *= 0.45
+	elif weather in ["snow", "blizzard"]:
+		limit *= 1.25
 	var track_ok: bool = age <= limit and not v.is_empty() and _v_is_active(v) and p.type != "boat"
 	var text: String = "Наряд «%s» обнаружил: %s. Свежесть следа ~%d мин. Вероятное направление — в глубину участка." % [p.label, ktxt, int(age)]
 	add_alert("trace", "ОБНАРУЖЕНЫ СЛЕДЫ", text, tr.pos, 0.95, {"violator_id": int(tr.vid), "plan_id": int(p.id), "track_ok": track_ok})
@@ -2402,6 +2488,10 @@ func _check_violator_awareness(v: Dictionary) -> void:
 		aware *= 0.70
 	elif weather == "rain":
 		aware *= 0.86
+	elif weather == "storm":
+		aware *= 0.72
+	elif weather == "blizzard":
+		aware *= 0.62
 	if v.type == "poachers" and v.state == "looting":
 		aware *= 0.85
 	if v.type == "decoy" and not v.crossed:
@@ -2623,6 +2713,15 @@ func _finish_day() -> void:
 	if order_done:
 		_apply_points(5, "Приказ дня выполнен (сектор №%d)" % priority_sector)
 		stats.order_done_days += 1
+	# задача дня: за выполнение — прибавка к оценке, за невыполнение штрафа нет
+	if not daily_task.is_empty():
+		var task_done: bool = _task_done()
+		daily_task.done = 1 if task_done else 0
+		if task_done:
+			_apply_points(int(daily_task.bonus), "Задача дня выполнена: %s (+%d)" % [str(daily_task.text), int(daily_task.bonus)])
+			log_msg("Задача дня выполнена: %s (+%d к оценке)." % [str(daily_task.text), int(daily_task.bonus)], "good")
+		else:
+			log_msg("Задача дня не выполнена: %s." % str(daily_task.text), "muted")
 	for k in stats.keys():
 		stats[k] = stats.get(k, 0) + day_stats.get(k, 0)
 	day_results = []
@@ -2639,6 +2738,7 @@ func _finish_day() -> void:
 		"weather": weather_info().name, "date": GameData.date_text(day),
 		"stats": day_stats.duplicate(true),
 		"levelups": levelups.duplicate(true),
+		"task": daily_task.duplicate(true),
 	}
 	# награда командования после 4-х и 8-х суток
 	if day in GameData.REWARD_DAYS:
@@ -2794,6 +2894,7 @@ func _snapshot() -> Dictionary:
 		"disabled_sensor": disabled_sensor, "uaz_ready_t": uaz_ready_t, "boat_ready_t": boat_ready_t,
 		"intel_boost": intel_boost, "pending_levelups": pending_levelups.duplicate(true),
 		"earned_medals": earned_medals.duplicate(), "medals_recorded": medals_recorded,
+		"difficulty": difficulty, "daily_task": daily_task.duplicate(true),
 		"rng_state": str(rng.state),
 	}
 
@@ -2849,6 +2950,10 @@ func _restore_snapshot(d: Dictionary) -> void:
 	pending_levelups = d.get("pending_levelups", []).duplicate(true)
 	earned_medals = d.get("earned_medals", []).duplicate()
 	medals_recorded = bool(d.get("medals_recorded", false))
+	difficulty = str(d.get("difficulty", "normal"))
+	if not GameData.DIFFICULTIES.has(difficulty):
+		difficulty = "normal"
+	daily_task = d.get("daily_task", {}).duplicate(true)
 	speed = 0
 	pause_pending = false
 	# состояние ГПСЧ восстанавливаем, чтобы сутки после загрузки шли так же, как без загрузки

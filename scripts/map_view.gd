@@ -216,35 +216,68 @@ func _draw() -> void:
 	draw_rect(full, Color(0.20, 0.17, 0.10, 1.0), false, 2.0)
 
 
-## Погодные эффекты на карте: дождь, снег, туман.
+## Погодные эффекты на карте: дождь, снег, туман, гроза (ливень и молнии), метель.
 func _draw_weather_fx(full: Rect2) -> void:
 	if state == null or state.mode == "intro" or state.mode == "end":
 		return
 	var w: String = state.weather
-	if w not in ["rain", "snow", "fog"]:
+	if w not in ["rain", "snow", "fog", "storm", "blizzard"]:
 		return
 	var r := full.grow(-1.0)
-	if w == "rain":
-		for i in range(64):
+	if w in ["rain", "storm"]:
+		var heavy: bool = w == "storm"
+		if heavy:
+			draw_rect(r, Color(0.14, 0.20, 0.29, 0.15), true)
+		var drops: int = 120 if heavy else 64
+		for i in range(drops):
 			var bx: float = _h(i, 1, 900)
 			var ph: float = _h(i, 2, 900)
-			var sp: float = 1.0 + _h(i, 3, 900) * 0.8
+			var sp: float = (1.0 + _h(i, 3, 900) * 0.8) * (1.4 if heavy else 1.0)
 			var prog: float = fposmod(ph + _anim * sp, 1.0)
 			var x: float = r.position.x + fposmod(bx * r.size.x + prog * _tp * 1.2, r.size.x)
 			var y: float = r.position.y + prog * (r.size.y + 16.0) - 8.0
-			draw_line(Vector2(x, y), Vector2(x - _tp * 0.2, y + _tp * 0.55), Color(0.20, 0.31, 0.44, 0.36), maxf(1.0, _tp * 0.045), true)
-	elif w == "snow":
-		for i in range(60):
+			var dcol: Color = Color(0.15, 0.26, 0.40, 0.52) if heavy else Color(0.20, 0.31, 0.44, 0.36)
+			var dlen: float = _tp * (0.85 if heavy else 0.55)
+			draw_line(Vector2(x, y), Vector2(x - _tp * 0.24, y + dlen), dcol, maxf(1.0, _tp * 0.045), true)
+		if heavy:
+			# вспышка молнии примерно раз в 6 секунд: засветка и ломаная линия
+			var lt: float = fposmod(_anim, 6.3)
+			if lt < 0.16:
+				var fl: float = (0.16 - lt) / 0.16
+				draw_rect(r, Color(1.0, 0.98, 0.86, 0.32 * fl), true)
+				var bolt_i: int = int(_anim / 6.3)
+				var lx: float = r.position.x + (0.12 + 0.76 * _h(bolt_i, 7, 905)) * r.size.x
+				var pts := PackedVector2Array()
+				var yy: float = r.position.y
+				var k: int = 0
+				while yy < r.position.y + r.size.y * 0.66 and k < 9:
+					pts.append(Vector2(lx, yy))
+					lx += (_h(k, bolt_i, 906) - 0.5) * _tp * 1.4
+					yy += r.size.y * 0.075
+					k += 1
+				if pts.size() >= 2:
+					draw_polyline(pts, Color(1.0, 0.97, 0.78, 0.9 * fl), maxf(2.0, _tp * 0.09), true)
+					draw_polyline(pts, Color(0.75, 0.85, 1.0, 0.5 * fl), maxf(4.0, _tp * 0.2), true)
+	elif w in ["snow", "blizzard"]:
+		var heavy2: bool = w == "blizzard"
+		if heavy2:
+			draw_rect(r, Color(0.55, 0.63, 0.76, 0.14), true)
+		var flakes: int = 120 if heavy2 else 60
+		for i in range(flakes):
 			var bx2: float = _h(i, 11, 901)
 			var ph2: float = _h(i, 12, 901)
-			var sp2: float = 0.10 + _h(i, 13, 901) * 0.10
+			var sp2: float = (0.10 + _h(i, 13, 901) * 0.10) * (1.6 if heavy2 else 1.0)
 			var prog2: float = fposmod(ph2 + _anim * sp2, 1.0)
-			var x2: float = r.position.x + fposmod(bx2 * r.size.x + sin(_anim * 1.3 + ph2 * 20.0) * _tp * 0.3, r.size.x)
+			var wind: float = (_anim * 1.25 if heavy2 else 0.0) + sin(_anim * 1.3 + ph2 * 20.0) * 0.3
+			var x2: float = r.position.x + fposmod(bx2 * r.size.x + wind * _tp, r.size.x)
 			var y2: float = r.position.y + prog2 * r.size.y
-			var rad: float = 1.6 + _h(i, 14, 901) * 1.9
+			var rad: float = (1.6 + _h(i, 14, 901) * 1.9) * (0.85 if heavy2 else 1.0)
 			# тень-подложка, чтобы снежинки читались и на светлом снежном покрове
 			draw_circle(Vector2(x2 + 0.9, y2 + 1.0), rad, Color(0.50, 0.61, 0.76, 0.30))
 			draw_circle(Vector2(x2, y2), rad, Color(1.0, 1.0, 1.0, 0.95))
+			if heavy2:
+				# ветер: короткие снежные струи
+				draw_line(Vector2(x2, y2), Vector2(x2 - _tp * 0.42, y2 - _tp * 0.12), Color(1.0, 1.0, 1.0, 0.45), maxf(1.0, rad * 0.55), true)
 	else:
 		# туман: медленно плывущие полупрозрачные полосы
 		var span: float = r.size.x + 120.0
