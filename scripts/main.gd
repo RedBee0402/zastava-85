@@ -1064,13 +1064,23 @@ func _show_debrief() -> void:
 		if float(ds.get("fish_kg", 0.0)) > 0.0:
 			iz.append("рыбы %.0f кг" % float(ds.fish_kg))
 		c.add_child(Ui.label("Изъято: " + ", ".join(iz) + ".", 12.5, Ui.C_INK_SOFT, "body", true))
-	# повышения квалификации бойцов
+	# повышения квалификации бойцов — каждый отдельной строкой, чтобы легко читалось
 	var lv_up: Array = s.get("levelups", [])
 	if not lv_up.is_empty():
-		var lv_parts: Array = []
+		c.add_child(Ui.hline(Ui.C_INK_FAINT))
+		c.add_child(Ui.label("ПОВЫШЕНИЕ КВАЛИФИКАЦИИ", 12, Ui.C_INK_SOFT, "bold"))
 		for e in lv_up:
-			lv_parts.append(str(e.get("text", "")))
-		c.add_child(Ui.label("Квалификация: " + " ".join(lv_parts), 12.5, C_GREEN_DARKEN, "body", true))
+			var lrow := _hbox(6)
+			lrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var lstar := Ui.label("★", 12.5, Ui.C_GOLD_DARK, "bold")
+			lstar.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			lstar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			lrow.add_child(lstar)
+			var ltxt := Ui.label(str(e.get("text", "")), 13, C_GREEN_DARKEN, "body", true)
+			ltxt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			ltxt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			lrow.add_child(ltxt)
+			c.add_child(lrow)
 
 	# итог по оценке
 	v.add_child(Ui.hline(Ui.C_INK_SOFT))
@@ -1565,6 +1575,13 @@ func _build_planning() -> void:
 		for k in state.upgrades:
 			ups.append(str(GameData.UPGRADES[k].short))
 		right_header.add_child(Ui.label("Улучшения заставы: " + ", ".join(ups), 11, C_GREEN_DARKEN, "mono", true))
+	# кнопка начала суток — в закреплённой шапке панели: не прокручивается и не смещается
+	var btn_start := Ui.button("НАЧАТЬ СУТКИ", "gold", 19 if mobile else 20, 46 if mobile else 48)
+	btn_start.pressed.connect(_on_start_day_pressed)
+	right_header.add_child(btn_start)
+	var tip := Ui.label("После начала суток план изменить нельзя. Тревоги ставят игру на паузу.", 10.5 if mobile else 11, Ui.C_INK_SOFT, "italic")
+	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	right_header.add_child(tip)
 	right_header.add_child(Ui.hline(Ui.C_INK_SOFT))
 
 	# обучение (первая кампания)
@@ -1623,34 +1640,31 @@ func _build_planning() -> void:
 	right_content.add_child(btn_add)
 
 	right_content.add_child(Ui.hline(Ui.C_INK_FAINT))
-	# личный состав
+	# личный состав: командиры и бойцы отдельными группами, каждый — одной широкой строкой-карточкой
 	var free_n := 0
 	for s in state.soldiers:
 		if s.status == "ok" and state.soldier_busy_plan(int(s.id)).is_empty():
 			free_n += 1
 	var sh := _hbox(6)
-	sh.add_child(Ui.label("ЛИЧНЫЙ СОСТАВ", 13, Ui.C_INK, "bold"))
+	sh.add_child(Ui.label("ЛИЧНЫЙ СОСТАВ", 14, Ui.C_INK, "bold"))
 	sh.add_child(Ui.spacer(true))
-	sh.add_child(Ui.label("свободно: %d" % free_n, 11.5, Ui.C_INK_SOFT, "mono"))
+	sh.add_child(Ui.label("свободно: %d из %d" % [free_n, state.soldiers.size()], 11.5, Ui.C_INK_SOFT, "mono"))
 	right_content.add_child(sh)
-	var legend_row := Ui.label("Командиры (сержанты и офицеры) возглавляют наряды. Бойцы распределяются автоматически: игра выбирает отдохнувших и подходящих по специальности. Усталость снижает внимание и боеспособность.", 11.5, Ui.C_INK_SOFT, "italic", true)
+	var legend_row := Ui.label("Командиры (сержанты и офицеры) возглавляют наряды. Бойцы распределяются автоматически: игра выбирает отдохнувших и подходящих по специальности. Цветная полоса слева — специальность; усталость снижает внимание и боеспособность.", 11.5, Ui.C_INK_SOFT, "italic", true)
 	right_content.add_child(legend_row)
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 6)
-	grid.add_theme_constant_override("v_separation", 6)
+	var cmds: Array = []
+	var rest: Array = []
 	for s in state.soldiers:
-		grid.add_child(_soldier_card(s))
-	right_content.add_child(grid)
-
-	# кнопка старта
-	right_footer.add_child(Ui.hline(Ui.C_INK_FAINT))
-	var btn_start := Ui.button("НАЧАТЬ СУТКИ", "gold", 20, 50)
-	btn_start.pressed.connect(_on_start_day_pressed)
-	right_footer.add_child(btn_start)
-	var tip := Ui.label("После начала суток план изменить нельзя. Тревоги ставят игру на паузу.", 11, Ui.C_INK_SOFT, "italic")
-	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	right_footer.add_child(tip)
+		if s.commander:
+			cmds.append(s)
+		else:
+			rest.append(s)
+	right_content.add_child(Ui.label("КОМАНДИРЫ · %d" % cmds.size(), 10.5, Ui.C_GOLD_DARK, "mono"))
+	for s in cmds:
+		right_content.add_child(_soldier_card(s))
+	right_content.add_child(Ui.label("БОЙЦЫ · %d" % rest.size(), 10.5, Ui.C_GOLD_DARK, "mono"))
+	for s in rest:
+		right_content.add_child(_soldier_card(s))
 	_schedule_scroll_restore(sv)
 
 
@@ -1769,44 +1783,43 @@ func _soldier_card(s: Dictionary) -> Control:
 	var busy: Dictionary = state.soldier_busy_plan(int(s.id))
 	var wounded: bool = s.status == "wounded"
 	var killed: bool = s.status == "killed"
-	var bg: Color = Ui.C_PAPER_LIGHT if s.status == "ok" and busy.is_empty() else Ui.C_PAPER_DARK
+	var free_now: bool = s.status == "ok" and busy.is_empty()
+	var bg: Color = Ui.C_PAPER_LIGHT if free_now else Ui.C_PAPER_DARK
 	if killed:
 		bg = Color(0.78, 0.74, 0.66, 1.0)
-	var card := Ui.panel(bg, Ui.C_INK_SOFT, 1, 5)
+	var bcol: Color = Ui.C_INK_FAINT if free_now else Ui.C_INK_SOFT
+	var card := Ui.panel(bg, bcol, 1, 6)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.mouse_filter = Control.MOUSE_FILTER_PASS
 	var tip: String = "%s %s %s\n%s\nОпыт %d · Внимание %d · Физподготовка %d · Боевая подготовка %d\nУсталость: %d%%" % [s.rank, s.surname, s.initials, s.role, int(s.exp), int(s.att), int(s.fit), int(s.combat), int(round(float(s.fatigue)))]
 	if not busy.is_empty():
 		tip += "\nЗанят: " + str(busy.label)
 	card.tooltip_text = tip
+	var outer := _hbox(7)
+	outer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_child(outer)
+	# цветная полоса слева: специальность (у командиров — красная)
+	var accent := ColorRect.new()
+	accent.color = Ui.C_RED_DARK if s.commander else GameData.SPEC_COLORS.get(s.spec, Ui.C_INK_FAINT)
+	accent.custom_minimum_size = Vector2(4, 0)
+	accent.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	outer.add_child(accent)
 	var v := _vbox(2)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	card.add_child(v)
-	var nh := _hbox(4)
+	outer.add_child(v)
+	# строка 1: звание, фамилия, инициалы … статус
+	var nh := _hbox(6)
 	nh.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var nm := Ui.label("%s %s" % [s.rank_short, s.surname], 12.5, Ui.C_INK if not killed else Ui.C_INK_SOFT, "bold")
+	var nm := Ui.label("%s %s %s" % [s.rank_short, s.surname, s.initials], 13.5, Ui.C_INK if not killed else Ui.C_INK_SOFT, "bold")
 	nm.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	nh.add_child(nm)
 	if s.commander:
-		var cl := Ui.label("ком.", 9.5, Ui.C_RED_DARK, "mono")
+		var cl := Ui.label("ком.", 10, Ui.C_RED_DARK, "mono")
 		cl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		cl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		nh.add_child(cl)
-	v.add_child(nh)
-	var sp_txt: String = str(s.role)
-	var sp_col: Color = GameData.SPEC_COLORS.get(s.spec, Ui.C_INK_SOFT)
-	var sl := Ui.label(sp_txt, 10.5, sp_col, "bold")
-	sl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	sl.clip_text = true
-	v.add_child(sl)
-	var bh := _hbox(5)
-	bh.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var bar := FatigueBar.new(float(s.fatigue), 52, 7)
-	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	bh.add_child(bar)
-	var fl := Ui.label("%d%%" % int(round(float(s.fatigue))), 10, Ui.C_INK_SOFT, "mono")
-	fl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bh.add_child(fl)
+	nh.add_child(Ui.spacer(true))
 	var st_txt: String = "свободен"
 	var st_col: Color = C_GREEN_DARKEN
 	if killed:
@@ -1816,15 +1829,37 @@ func _soldier_card(s: Dictionary) -> Control:
 		st_txt = "госпиталь, %d сут." % int(s.wound_days)
 		st_col = Ui.C_RED_DARK
 	elif not busy.is_empty():
-		st_txt = "занят"
+		st_txt = "занят · %s" % str(busy.label)
 		st_col = Ui.C_INK_SOFT
-	var stl := Ui.label(st_txt, 10, st_col, "bold")
+	var stl := Ui.label(st_txt, 11.5, st_col, "bold")
+	stl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	stl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	stl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	stl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	stl.clip_text = true
-	bh.add_child(stl)
-	v.add_child(bh)
+	nh.add_child(stl)
+	v.add_child(nh)
+	# строка 2: должность/специальность … шкала усталости
+	var rh := _hbox(6)
+	rh.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sp_col: Color = GameData.SPEC_COLORS.get(s.spec, Ui.C_INK_SOFT)
+	var rl := Ui.label(str(s.role), 11.5, sp_col if not killed else Ui.C_INK_SOFT, "bold")
+	rl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rl.clip_text = true
+	rh.add_child(rl)
+	var bar := FatigueBar.new(float(s.fatigue), 64, 8)
+	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rh.add_child(bar)
+	var fl := Ui.label("уст. %d%%" % int(round(float(s.fatigue))), 10.5, Ui.C_INK_SOFT, "mono")
+	fl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	fl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rh.add_child(fl)
+	v.add_child(rh)
+	# строка 3: опыт и навыки
+	var stats_txt: String = "опыт %d · внимание %d · физподготовка %d · боевая %d" % [int(s.exp), int(s.att), int(s.fit), int(s.combat)]
+	var sl := Ui.label(stats_txt, 11, Ui.C_INK_SOFT, "body")
+	sl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sl.clip_text = true
+	v.add_child(sl)
 	return card
 
 
@@ -3256,6 +3291,10 @@ func _run_uitest() -> void:
 	var bskip: Button = _find_button(right_content, "Пропустить") if mobile else _find_button(right_content, "ПРОПУСТИТЬ ОБУЧЕНИЕ")
 	_check(bskip != null, "tutorial panel with skip button shown in planning")
 	_check(_find_label(right_content, "ЗАДАЧА ДНЯ") != null, "daily task block shown in planning brief")
+	var bstart_hdr: Button = _find_button(right_header, "НАЧАТЬ СУТКИ")
+	_check(bstart_hdr != null and _find_button(right_footer, "НАЧАТЬ СУТКИ") == null, "start-day button is pinned in the panel header, not in the scrolling footer")
+	_check(_find_label(right_content, "КОМАНДИРЫ · 5") != null and _find_label(right_content, "БОЙЦЫ · 16") != null, "personnel list is split into commanders and soldiers")
+	_check(_find_label(right_content, "свободно: 21 из 21") != null, "personnel header shows free count out of total")
 	# 2. справка и словарь
 	var bh: Button = _find_button(self, "?") if mobile else _find_button(self, "СПРАВКА")
 	_check(bh != null, "help button exists")
@@ -3487,6 +3526,8 @@ func _run_uitest() -> void:
 	if state.plans.size() > 0:
 		_check(state.plans[0].type == "foot" and state.plan_people_count(state.plans[0]) == 4, "foot patrol auto team of 4")
 		_check(state.plans[0].points.size() == 2 and (state.plans[0].points[0] as Vector2) == Vector2(11.5, 5.5) and (state.plans[0].points[1] as Vector2) == Vector2(14.5, 5.5), "saved foot patrol keeps cell-centered route")
+		_check(_find_label(right_content, "занят · ") != null, "busy soldier card shows the assigned patrol")
+		_check(_find_label(right_content, "свободно: 17 из 21") != null, "personnel header shows free count after assigning a patrol")
 	# 4. КПП: неверная точка, затем верная
 	await _click_panel(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
 	await _wait_frames(2)
@@ -3609,7 +3650,7 @@ func _run_uitest() -> void:
 		var edited: Dictionary = state.plan_by_id(first_id)
 		_check(not edited.is_empty() and is_equal_approx(float(edited.duration), dur_before + 60.0), "edited patrol keeps id and new duration")
 	# 10. старт суток
-	await _click_panel(_find_button(right_footer, "НАЧАТЬ СУТКИ"))
+	await _click_panel(_find_button(right_header, "НАЧАТЬ СУТКИ"))
 	await _wait_frames(4)
 	_check(state.mode == "execution" and current_view == "execution", "execution started")
 	_check(state.tutorial_step == 4, "tutorial at step 4 in execution")
@@ -3758,7 +3799,7 @@ func _run_uitest() -> void:
 				_check(state.tutorial_step == -1, "tutorial finished after first day debrief")
 			days_done += 1
 			# на следующий день просто запускаем сутки без нарядов (проверка цикла)
-			await _click_panel(_find_button(right_footer, "НАЧАТЬ СУТКИ"))
+			await _click_panel(_find_button(right_header, "НАЧАТЬ СУТКИ"))
 			await _wait_frames(3)
 			state.speed = 0
 			if state.mode != "execution":
