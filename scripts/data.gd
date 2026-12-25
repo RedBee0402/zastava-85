@@ -173,7 +173,7 @@ const WORKS := {
 # ---- События с выбором (волна 5) ----
 # Волна 5 (события с выбором) включается этим флагом: сборка v1.6 «Забота о заставе» идёт с false,
 # сборка v1.7 «Живая застава» — с true. Таблицы событий при false просто не используются.
-const WAVE5_ENABLED := false
+const WAVE5_ENABLED := true
 const MORNING_EVENT_ORDER := ["sergeant_leave", "kolkhoz_help", "drill", "shepherd", "spare_parts_offer", "trainee"]
 const MIDDAY_EVENT_ORDER := ["civilian_ksp", "light_on_river", "neighbor_chase", "radio_silence"]
 const CHOICE_EVENTS := {
