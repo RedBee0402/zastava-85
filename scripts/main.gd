@@ -56,6 +56,7 @@ var _safe_margin: MarginContainer = null
 var _drag_active: bool = false
 var _drag_scroll: ScrollContainer = null
 var _drag_start_win: Vector2 = Vector2.ZERO
+var _drag_last_pos: Vector2 = Vector2.ZERO
 var _drag_threshold_met: bool = false
 var _drag_touch: int = -1
 
@@ -1856,31 +1857,36 @@ func _editor_map_click(tile: Vector2) -> void:
 				editor.note = "Достигнут предел точек маршрута (6)."
 			else:
 				editor.points.append(rp)
-	elif type == "foot":
-		if not state._valid_ground_point(tile):
-			editor.note = "Точка должна быть на суше, южнее линии границы."
-		elif not state.is_reachable_point(tile):
-			editor.note = "За рекой наряд не пройдёт — выберите точку на нашем (западном) берегу."
-		elif editor.points.size() >= GameState.ROUTE_POINT_MAX:
-			editor.note = "Не более 6 точек маршрута."
-		else:
-			editor.points.append(tile)
-	elif type == "secret":
-		if not state._valid_ground_point(tile):
-			editor.note = "Точка должна быть на суше, южнее линии границы."
-		elif not state.is_reachable_point(tile):
-			editor.note = "За рекой секрет не поставить — выберите место на нашем берегу."
-		else:
-			editor.points = [tile]
-	elif type == "kpp":
-		if not state._valid_ground_point(tile):
-			editor.note = "КПП ставится на суше."
-		elif state.map.dist_to_road(tile) > 0.95:
-			editor.note = "КПП размещается только у дороги (не далее 1 км от тракта)."
-		elif not state.is_reachable_point(tile):
-			editor.note = "За рекой КПП не поставить — выберите место у дороги на нашем берегу."
-		else:
-			editor.points = [tile]
+	elif type in ["foot", "secret", "kpp"]:
+		# привязка к клеткам: куда бы ни пришёлся клик, точка ставится в центр клетки
+		var cell: Vector2 = MapData.snap_cell(tile)
+		if type == "foot":
+			if not state._valid_ground_point(cell):
+				editor.note = "Точка должна быть на суше, южнее линии границы."
+			elif not state.is_reachable_point(cell):
+				editor.note = "За рекой наряд не пройдёт — выберите клетку на нашем (западном) берегу."
+			elif editor.points.size() >= GameState.ROUTE_POINT_MAX:
+				editor.note = "Не более 6 точек маршрута."
+			elif editor.points.size() > 0 and (editor.points[editor.points.size() - 1] as Vector2) == cell:
+				editor.note = "Эта клетка уже последняя в маршруте — выберите другую."
+			else:
+				editor.points.append(cell)
+		elif type == "secret":
+			if not state._valid_ground_point(cell):
+				editor.note = "Точка должна быть на суше, южнее линии границы."
+			elif not state.is_reachable_point(cell):
+				editor.note = "За рекой секрет не поставить — выберите клетку на нашем берегу."
+			else:
+				editor.points = [cell]
+		elif type == "kpp":
+			if not state._valid_ground_point(cell):
+				editor.note = "КПП ставится на суше."
+			elif state.map.dist_to_road(cell) > 0.95:
+				editor.note = "КПП размещается только у дороги (не далее 1 км от тракта)."
+			elif not state.is_reachable_point(cell):
+				editor.note = "За рекой КПП не поставить — выберите клетку у дороги на нашем берегу."
+			else:
+				editor.points = [cell]
 	_update_editor_dynamic()
 
 
@@ -1976,11 +1982,18 @@ func _editor_info_text(type: String, pts: Array, timing: Dictionary, draft: Dict
 			info_txt = "Выход с заставы: %s · на посту с %s." % [state.clock_str(float(timing.work_start)), state.clock_str(float(editor.start))]
 	else:
 		if mobile:
-			info_txt = "Касайтесь карты, чтобы добавить точки маршрута." if type in ["foot", "boat"] else "Коснитесь карты, чтобы указать место."
-		elif type in ["foot", "boat"]:
-			info_txt = "Кликайте левой кнопкой мыши по карте, чтобы добавить точки маршрута."
+			if type == "boat":
+				info_txt = "Касайтесь реки, чтобы добавить точки маршрута (лодка идёт по руслу)."
+			elif type == "foot":
+				info_txt = "Касайтесь клеток на карте — точки маршрута ставятся в центр клетки."
+			else:
+				info_txt = "Коснитесь клетки на карте — наряд встанет в её центр."
+		elif type == "boat":
+			info_txt = "Кликайте левой кнопкой мыши по реке, чтобы добавить точки маршрута (лодка идёт по руслу)."
+		elif type == "foot":
+			info_txt = "Кликайте по клеткам карты: каждая точка маршрута ставится в центр клетки."
 		else:
-			info_txt = "Кликните левой кнопкой мыши по карте, чтобы указать место."
+			info_txt = "Кликните по клетке карты — наряд встанет в её центр."
 	return info_txt
 
 
@@ -2503,7 +2516,11 @@ func _on_map_clicked(tile: Vector2) -> void:
 		if p.is_empty() or not p.active or p.finished:
 			return
 		if state.order_move(selected_plan_id, tile, -1):
-			state.log_msg("Наряд «%s» получил приказ выдвинуться в квадрат %02d-%02d." % [p.label, int(floor(tile.x)) + 1, int(floor(tile.y)) + 1], "info")
+			var cell: Vector2 = MapData.snap_cell(tile)
+			if p.type == "boat":
+				state.log_msg("Наряд «%s» получил приказ выдвинуться к реке (район клетки %02d-%02d)." % [p.label, int(floor(cell.x)) + 1, int(floor(cell.y)) + 1], "info")
+			else:
+				state.log_msg("Наряд «%s» получил приказ выдвинуться в клетку %02d-%02d." % [p.label, int(floor(cell.x)) + 1, int(floor(cell.y)) + 1], "info")
 			_move_armed = false
 			_alert_ov_sig = ""
 			_exec_sig_last = ""
@@ -2596,14 +2613,19 @@ func _scroll_under(lpos: Vector2) -> ScrollContainer:
 func _input(event: InputEvent) -> void:
 	if not mobile:
 		return
+	# В _input события приходят уже в логических координатах вьюпорта
+	# (push_input сам переводит координаты окна в координаты вьюпорта).
 	# Касание: запоминаем, над какой прокручиваемой областью оно началось.
 	# Само касание не перехватываем — кнопки и карточки получают обычный «щелчок».
 	if event is InputEventScreenTouch:
 		if event.pressed:
-			var lpos: Vector2 = _logical_from_window(event.position)
+			var lpos: Vector2 = event.position
 			_drag_scroll = _scroll_under(lpos)
-			_drag_active = _drag_scroll != null
+			# С кнопки прокрутку не начинаем: при скролле содержимое уезжает вместе с пальцем,
+			# и кнопка под пальцем получила бы и нажатие, и отпускание (эмуляция мыши из касания).
+			_drag_active = _drag_scroll != null and not _touch_on_button(_drag_scroll, lpos)
 			_drag_start_win = event.position
+			_drag_last_pos = event.position
 			_drag_threshold_met = false
 			_drag_touch = event.index
 		elif event.index == _drag_touch:
@@ -2616,9 +2638,30 @@ func _input(event: InputEvent) -> void:
 				return
 			_drag_threshold_met = true
 		if _drag_scroll != null and is_instance_valid(_drag_scroll) and _drag_scroll.visible:
-			var s: float = _window_scale()
-			_drag_scroll.scroll_vertical -= int(round(float(event.relative.y) / s))
+			# сдвиг берём по разнице логических координат — без пересчёта масштаба окна
+			var dy: float = event.position.y - _drag_last_pos.y
+			_drag_last_pos = event.position
+			if absf(dy) > 0.01:
+				_drag_scroll.scroll_vertical -= int(round(dy))
 			get_viewport().set_input_as_handled()
+
+
+## Началось ли касание на кнопке внутри прокручиваемой области.
+func _touch_on_button(scroll: ScrollContainer, lpos: Vector2) -> bool:
+	if scroll == null or not is_instance_valid(scroll):
+		return false
+	return _has_button_at(scroll, lpos)
+
+
+func _has_button_at(node: Node, lpos: Vector2) -> bool:
+	if node is BaseButton:
+		var c: Control = node as Control
+		if c.is_visible_in_tree() and c.get_global_rect().has_point(lpos):
+			return true
+	for ch in node.get_children():
+		if _has_button_at(ch, lpos):
+			return true
+	return false
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -3098,6 +3141,7 @@ func _run_uitest() -> void:
 	await _click_map_tile(Vector2(26.5, 5.6))
 	await _wait_frames(3)
 	_check(editor.points.size() == 1 and str(editor.note) == "", "foot accepted west-bank point near river")
+	_check(editor.points.size() == 1 and (editor.points[0] as Vector2) == Vector2(26.5, 5.5), "clicked point snapped to cell center 27-06")
 	var clr_btn: Button = _find_button(right_content, "Очистить")
 	_check(clr_btn != null and not clr_btn.disabled, "clear route button enabled")
 	if clr_btn != null:
@@ -3108,6 +3152,11 @@ func _run_uitest() -> void:
 	await _click_map_tile(Vector2(14.5, 5.3))
 	await _click_map_tile(Vector2(14.5, 7.2))
 	_check(editor.points.size() == 3, "foot route has 3 points via map clicks")
+	_check(editor.points.size() == 3 and (editor.points[0] as Vector2) == Vector2(11.5, 5.5) and (editor.points[1] as Vector2) == Vector2(14.5, 5.5) and (editor.points[2] as Vector2) == Vector2(14.5, 7.5), "foot route points snapped to cell centers")
+	# повторный клик по той же клетке не добавляет точку
+	await _click_map_tile(Vector2(14.7, 7.3))
+	await _wait_frames(2)
+	_check(editor.points.size() == 3 and str(editor.note).contains("уже последняя"), "clicking the same cell again does not add a duplicate point")
 	# правый клик — отмена последней точки (нажатие и отпускание)
 	var rpos: Vector2 = _to_window_pos(map_view.get_global_rect().position + map_view.to_px(Vector2(14.5, 7.2)))
 	var rc := InputEventMouseButton.new()
@@ -3141,11 +3190,20 @@ func _run_uitest() -> void:
 		right_scroll.scroll_vertical = 0
 		await _wait_frames(3)
 		var sr_e: Rect2 = right_scroll.get_global_rect()
-		var dfrom: Vector2 = Vector2(sr_e.position.x + sr_e.size.x * 0.5, sr_e.position.y + sr_e.size.y * 0.72)
-		await _drag_pos(dfrom, dfrom + Vector2(0, -300), 14)
+		# свайп, начатый на кнопке, не должен «нажимать» её и прокручивать панель
+		var clr_safe: Button = _find_button(right_content, "Очистить")
+		if clr_safe != null:
+			var cpos: Vector2 = clr_safe.get_global_rect().get_center()
+			if sr_e.has_point(cpos) and cpos.y - 160.0 > sr_e.position.y:
+				await _drag_pos(cpos, cpos + Vector2(0.0, -160.0), 12)
+				await _wait_frames(4)
+				_check(editor.points.size() == 2 and right_scroll.scroll_vertical == 0, "mobile: swipe from a button does not click it or scroll (pts=%d, scroll=%d)" % [editor.points.size(), right_scroll.scroll_vertical])
+		# свайп по свободному месту (текст/фон) прокручивает панель и не меняет маршрут
+		var dfrom: Vector2 = Vector2(sr_e.position.x + sr_e.size.x * 0.5, sr_e.position.y + sr_e.size.y * 0.52)
+		await _drag_pos(dfrom, dfrom + Vector2(0, -260), 14)
 		await _wait_frames(5)
 		var sv_before: int = right_scroll.scroll_vertical
-		_check(sv_before > 20, "editor: panel scrolled down before time change (scroll=%d)" % sv_before)
+		_check(sv_before > 20 and editor.points.size() == 2, "editor: panel scrolled by touch from free area, route intact (scroll=%d, pts=%d)" % [sv_before, editor.points.size()])
 		var dur0: float = float(editor.duration)
 		var plus_btn: Button = _find_button(right_content, "+1 ч")
 		var minus_btn: Button = _find_button(right_content, "−1 ч")
@@ -3194,6 +3252,7 @@ func _run_uitest() -> void:
 		return
 	if state.plans.size() > 0:
 		_check(state.plans[0].type == "foot" and state.plan_people_count(state.plans[0]) == 4, "foot patrol auto team of 4")
+		_check(state.plans[0].points.size() == 2 and (state.plans[0].points[0] as Vector2) == Vector2(11.5, 5.5) and (state.plans[0].points[1] as Vector2) == Vector2(14.5, 5.5), "saved foot patrol keeps cell-centered route")
 	# 4. КПП: неверная точка, затем верная
 	await _click_panel(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
 	await _wait_frames(2)
@@ -3204,6 +3263,7 @@ func _run_uitest() -> void:
 	_check(editor.points.is_empty() and str(editor.note) != "", "KPP rejected point away from road")
 	await _click_map_tile(Vector2(15.55, 6.1))
 	_check(editor.points.size() == 1, "KPP point accepted near road")
+	_check(editor.points.size() == 1 and (editor.points[0] as Vector2) == Vector2(15.5, 6.5), "KPP point snapped to cell center 16-06")
 	await _click_panel(_find_button(right_footer, "СОХРАНИТЬ НАРЯД"))
 	await _wait_frames(3)
 	_check(state.plans.size() == 2, "KPP saved")
@@ -3214,15 +3274,17 @@ func _run_uitest() -> void:
 	await _click_panel(_find_button(right_content, "Секрет"))
 	await _wait_frames(3)
 	_check(editor.type == "secret", "switched to secret")
-	await _click_map_tile(Vector2(30.4, 7.0))
+	await _click_map_tile(Vector2(30.4, 7.3))
 	await _wait_frames(2)
 	_check(editor.points.is_empty() and str(editor.note).contains("берег"), "secret rejected east-bank point")
-	await _click_map_tile(Vector2(26.4, 6.0))
+	await _click_map_tile(Vector2(26.3, 6.3))
 	await _wait_frames(3)
 	_check(editor.points.size() == 1 and str(editor.note) == "", "secret accepted west-bank point near river")
+	_check(editor.points.size() == 1 and (editor.points[0] as Vector2) == Vector2(26.5, 6.5), "secret point snapped to cell center 27-07 (%s)" % str(editor.points[0] if editor.points.size() == 1 else "[]"))
 	await _click_map_tile(Vector2(12.4, 5.7))
 	await _wait_frames(2)
 	_check(editor.points.size() == 1, "secret point accepted")
+	_check(editor.points.size() == 1 and (editor.points[0] as Vector2) == Vector2(12.5, 5.5), "moved secret snapped to cell center 13-06")
 	# командир выбирается в OptionButton; по умолчанию всё валидно?
 	var save_btn := _find_button(right_footer, "СОХРАНИТЬ НАРЯД")
 	_check(save_btn != null and not save_btn.disabled, "secret draft valid by default")
@@ -3349,7 +3411,7 @@ func _run_uitest() -> void:
 		_check(selected_plan_id == int(rplan.id), "map click selects reserve patrol")
 		if mobile:
 			# на телефоне приказ даётся в два касания: сначала кнопка, затем карта
-			await _click_map_tile(Vector2(10.5, 10.5))
+			await _click_map_tile(Vector2(10.8, 10.2))
 			await _wait_frames(4)
 			_check(str(rplan.state) != "manual", "mobile: tap on map without arming does not move patrol")
 			var arm_btn: Button = _find_button(right_content, "Указать точку на карте")
@@ -3358,11 +3420,12 @@ func _run_uitest() -> void:
 				await _click_ctrl(arm_btn)
 				await _wait_frames(4)
 				_check(_move_armed, "mobile: move order armed after button press")
-			await _click_map_tile(Vector2(10.5, 10.5))
+			await _click_map_tile(Vector2(10.8, 10.2))
 		else:
-			await _click_map_tile(Vector2(10.5, 10.5))
+			await _click_map_tile(Vector2(10.8, 10.2))
 		await _wait_frames(4)
 		_check(str(rplan.state) == "manual", "map click orders selected patrol to move (state=%s)" % str(rplan.state))
+		_check((rplan.manual_target as Vector2) == Vector2(10.5, 10.5), "move order target snapped to cell center (%s)" % str(rplan.manual_target))
 		var btask: Button = _find_button(right_content, "Вернуть к задаче")
 		_check(btask != null, "return-to-task button appears for diverted patrol")
 		if btask != null:

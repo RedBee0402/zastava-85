@@ -28,7 +28,7 @@ func _initialize() -> void:
 	st.start_campaign(777)
 	_check(not st.is_reachable_point(Vector2(30.6, 7.0)) and st.is_reachable_point(Vector2(26.5, 6.0)), "is_reachable_point separates banks")
 
-	var pts_bad: Array = [Vector2(26.0, 5.5), Vector2(30.6, 7.0)]
+	var pts_bad: Array = [Vector2(26.5, 5.5), Vector2(30.5, 7.5)]
 	var d_bad: Dictionary = st.compute_plan_draft("foot", pts_bad, 120.0, 840.0, -1)
 	_check(not d_bad.errors.is_empty() and str(d_bad.errors[0]).contains("за рекой"), "foot route with east-bank point rejected (errors=%s)" % str(d_bad.errors))
 	_check(bool(d_bad.route.get("unreachable", false)) and _path_ok(m, d_bad.route.path), "bad foot route preview has no line across the river")
@@ -37,15 +37,15 @@ func _initialize() -> void:
 	_check(not d_bad2.errors.is_empty(), "east-bank foot route is rejected regardless of duration")
 	_check(st.save_plan(-1, "foot", pts_bad, 120.0, 840.0, -1).errors.size() > 0 and st.plans.is_empty(), "save_plan refuses east-bank route")
 
-	var s_bad: Dictionary = st.compute_plan_draft("secret", [Vector2(30.6, 6.0)], 600.0, 240.0, -1)
+	var s_bad: Dictionary = st.compute_plan_draft("secret", [Vector2(30.5, 6.5)], 600.0, 240.0, -1)
 	_check(not s_bad.errors.is_empty(), "secret on east bank rejected (errors=%s)" % str(s_bad.errors))
-	var s_ok: Dictionary = st.compute_plan_draft("secret", [Vector2(26.2, 6.0)], 600.0, 240.0, -1)
+	var s_ok: Dictionary = st.compute_plan_draft("secret", [Vector2(26.5, 6.5)], 600.0, 240.0, -1)
 	_check(s_ok.errors.is_empty() and float(s_ok.timing.travel_out) > 20.0, "secret on west bank near river valid, travel=%s min" % str(snapped(float(s_ok.timing.travel_out), 1)))
-	var k_bad: Dictionary = st.compute_plan_draft("kpp", [Vector2(30.6, 6.0)], 600.0, 240.0, -1)
+	var k_bad: Dictionary = st.compute_plan_draft("kpp", [Vector2(30.5, 6.5)], 600.0, 240.0, -1)
 	_check(not k_bad.errors.is_empty(), "KPP on east bank rejected")
 
-	# 3. корректный пеший маршрут в правой части (наш берег вдоль реки)
-	var pts_good: Array = [Vector2(25.0, 5.5), Vector2(26.8, 5.5), Vector2(26.9, 8.2), Vector2(25.0, 8.4)]
+	# 3. корректный пеший маршрут в правой части (наш берег вдоль реки); точки — центры клеток
+	var pts_good: Array = [Vector2(25.5, 5.5), Vector2(26.5, 5.5), Vector2(26.5, 8.5), Vector2(25.5, 8.5)]
 	var d_good: Dictionary = st.compute_plan_draft("foot", pts_good, 60.0, 780.0, -1)
 	_check(d_good.errors.is_empty() and not bool(d_good.route.unreachable), "foot route along west bank near river valid (errors=%s)" % str(d_good.errors))
 	_check(_path_ok(m, d_good.route.path) and d_good.route.path.size() >= 5, "valid route path stays on land (points=%d)" % d_good.route.path.size())
@@ -62,7 +62,7 @@ func _initialize() -> void:
 	# 5. боевой прогон: дозор в правой части реально доходит до всех точек, секрет выходит заранее
 	st.save_plan(-1, "foot", pts_good, 60.0, 780.0, -1)
 	_check(st.plans.size() == 1, "good foot patrol saved")
-	var sec_ok: bool = st.save_plan(-1, "secret", [Vector2(26.2, 6.2)], 420.0, 240.0, -1).errors.is_empty()
+	var sec_ok: bool = st.save_plan(-1, "secret", [Vector2(26.5, 6.5)], 420.0, 240.0, -1).errors.is_empty()
 	_check(sec_ok, "secret near river saved")
 	st.start_day()
 	var mind: Array = [INF, INF, INF, INF]

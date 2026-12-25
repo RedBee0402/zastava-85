@@ -705,6 +705,21 @@ func is_reachable_point(pt: Vector2) -> bool:
 	return not map.find_path(MapData.OUTPOST, pt, "foot").is_empty()
 
 
+## Привязка маршрута к клеткам: точки наземных нарядов (дозор, секрет, КПП)
+## ставятся в центр клетки. У дозора подряд идущие одинаковые клетки схлопываются.
+## Лодочный дозор идёт по руслу реки и к клеткам не привязывается.
+func snap_points(type: String, points: Array) -> Array:
+	if not type in ["foot", "secret", "kpp"]:
+		return points.duplicate()
+	var out: Array = []
+	for pt in points:
+		var c: Vector2 = MapData.snap_cell(pt)
+		if type == "foot" and not out.is_empty() and (out[out.size() - 1] as Vector2) == c:
+			continue
+		out.append(c)
+	return out
+
+
 func _uniq(arr: Array) -> Array:
 	var out: Array = []
 	for x in arr:
@@ -936,6 +951,8 @@ func _auto_team(type: String, timing: Dictionary, commander_id: int, exclude_id:
 
 
 func compute_plan_draft(type: String, points: Array, start: float, duration: float, commander_id: int, exclude_id: int = -1) -> Dictionary:
+	# наземные маршруты и позиции всегда привязаны к клеткам (центр клетки)
+	points = snap_points(type, points)
 	var tinfo: Dictionary = GameData.PATROL_TYPES[type]
 	var errs: Array = []
 	var warns: Array = []
@@ -1029,6 +1046,7 @@ func _reset_plan_runtime(p: Dictionary) -> void:
 
 
 func save_plan(existing_id: int, type: String, points: Array, start: float, duration: float, commander_id: int) -> Dictionary:
+	points = snap_points(type, points)
 	var draft: Dictionary = compute_plan_draft(type, points, start, duration, commander_id, existing_id)
 	if draft.errors.size() > 0:
 		return draft
@@ -1651,8 +1669,10 @@ func order_move(pid: int, tile: Vector2, alert_id: int = -1) -> bool:
 	else:
 		if not map.in_bounds(tile) or map.terrain_at(tile) == MapData.Terrain.WATER:
 			return false
-		if target.y < 2.15:
-			target.y = 2.15   # границу не пересекаем
+		# привязка к клеткам: наземный наряд выдвигается в центр выбранной клетки
+		target = MapData.snap_cell(tile)
+		if target.y < 2.45:
+			return false   # севернее границы приказ не отдаём
 	p.state = "manual"
 	p.target_vid = -1
 	p.pursuit_kind = ""
@@ -2580,6 +2600,11 @@ func _restore_snapshot(d: Dictionary) -> void:
 	hint_type = str(d.get("hint_type", "contraband"))
 	soldiers = d.get("soldiers", []).duplicate(true)
 	plans = d.get("plans", []).duplicate(true)
+	# сохранения прежних версий могли хранить точки маршрута не в центрах клеток — привязываем к клеткам
+	for p in plans:
+		if p is Dictionary and p.has("points"):
+			var ptype: String = str(p.get("type", ""))
+			p.points = snap_points(ptype, p.get("points", []))
 	next_plan_id = int(d.get("next_plan_id", 1))
 	violators = d.get("violators", []).duplicate(true)
 	alerts = d.get("alerts", []).duplicate(true)

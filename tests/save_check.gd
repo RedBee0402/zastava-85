@@ -319,6 +319,53 @@ func _initialize() -> void:
 	_check(sv2.day == 5 and sv2.weather == "snow" and sv2.upgrades.size() == 2 and sv2.soldiers.size() == 22, "snow day, upgrades and extra soldier survive save/load")
 	_check(sv2.events_today.size() == 1 and str(sv2.events_today[0].text) == "Тестовое событие." and sv2.tutorial_step == -1, "events and skipped tutorial survive save/load")
 
+	# ---------- 11. привязка маршрутов и позиций наземных нарядов к клеткам
+	_check(MapData.snap_cell(Vector2(11.9, 5.1)) == Vector2(11.5, 5.5) and MapData.snap_cell(Vector2(14.1, 7.9)) == Vector2(14.5, 7.5), "snap_cell maps any point to its cell center")
+	_check(MapData.snap_cell(Vector2(-0.4, 0.0)) == Vector2(0.5, 0.5) and MapData.snap_cell(Vector2(31.99, 25.0)) == Vector2(31.5, 19.5), "snap_cell clamps at map edges")
+	var sc := GameState.new(MapData.new(1985))
+	sc.start_campaign(321)
+	var dedup: Array = sc.snap_points("foot", [Vector2(11.2, 5.2), Vector2(11.8, 5.9), Vector2(14.2, 5.1), Vector2(14.4, 5.3), Vector2(11.1, 8.6)])
+	_check(dedup.size() == 3 and dedup[0] == Vector2(11.5, 5.5) and dedup[1] == Vector2(14.5, 5.5) and dedup[2] == Vector2(11.5, 8.5), "foot route points snap to cell centers, repeated cell collapsed")
+	var kp: Array = sc.snap_points("kpp", [Vector2(15.55, 6.1)])
+	_check(kp.size() == 1 and kp[0] == Vector2(15.5, 6.5), "KPP point snaps to cell center")
+	var sp1: Array = sc.snap_points("secret", [Vector2(26.4, 6.0)])
+	_check(sp1.size() == 1 and sp1[0] == Vector2(26.5, 6.5), "secret point snaps to cell center")
+	var boatp: Array = sc.snap_points("boat", [Vector2(28.5, 6.0), Vector2(28.2, 11.0)])
+	_check(boatp.size() == 2 and boatp[0] == Vector2(28.5, 6.0) and boatp[1] == Vector2(28.2, 11.0), "boat route points stay on the river (not snapped to cells)")
+	var rf1: Dictionary = sc.save_plan(-1, "foot", [Vector2(11.2, 5.2), Vector2(14.9, 5.1)], 60.0, 420.0, -1)
+	var rf2: Dictionary = sc.save_plan(-1, "secret", [Vector2(26.4, 6.0)], 600.0, 240.0, -1)
+	var rf3: Dictionary = sc.save_plan(-1, "kpp", [Vector2(15.55, 6.1)], 480.0, 180.0, -1)
+	_check(rf1.errors.is_empty() and rf2.errors.is_empty() and rf3.errors.is_empty(), "foot, secret and KPP plans saved from fractional clicks (errors=%s %s %s)" % [str(rf1.errors), str(rf2.errors), str(rf3.errors)])
+	_check(sc.plans.size() == 3 and sc.plans[0].points == [Vector2(11.5, 5.5), Vector2(14.5, 5.5)], "saved foot route stores cell centers")
+	_check(sc.plans[0].points[0] == Vector2(11.5, 5.5) and (sc.plans[0].points[1] as Vector2) == Vector2(14.5, 5.5) and is_equal_approx(float(sc.plans[0].busy_start), float(rf1.timing.busy_start)), "route timing is computed from cell centers")
+	_check(sc.plans[1].points[0] == Vector2(26.5, 6.5) and sc.plans[2].points[0] == Vector2(15.5, 6.5), "saved secret and KPP stand at cell centers")
+	# дубликат клетки в маршруте не сохраняется
+	var rf_dup: Dictionary = sc.save_plan(-1, "foot", [Vector2(20.2, 10.2), Vector2(20.8, 10.9), Vector2(22.1, 10.4)], 60.0, 420.0, -1)
+	_check(rf_dup.errors.is_empty() and sc.plans.size() == 4 and sc.plans[3].points == [Vector2(20.5, 10.5), Vector2(22.5, 10.5)], "duplicate consecutive cells collapse into one route point")
+	# приказ на перемещение наземного наряда — в центр клетки
+	sc.save_plan(-1, "reserve", [], 0.0, 0.0, -1)
+	sc.start_day()
+	sc.advance(2.0)
+	var rpl: Dictionary = {}
+	for p in sc.plans:
+		if p.type == "reserve":
+			rpl = p
+	var moved: bool = sc.order_move(int(rpl.id), Vector2(10.8, 10.2), -1)
+	_check(moved and (rpl.manual_target as Vector2) == Vector2(10.5, 10.5) and str(rpl.state) == "manual", "ground move order target snaps to cell center (%s)" % str(rpl.manual_target))
+	_check(not sc.order_move(int(rpl.id), Vector2(10.5, 1.5), -1), "move order to a cell north of the border is rejected")
+	_check(not sc.order_move(int(rpl.id), Vector2(28.5, 12.5), -1), "move order into a water cell is rejected")
+	# старые сохранения с точками не в центрах клеток нормализуются при загрузке
+	var snapshot_fix: Dictionary = sc._snapshot()
+	snapshot_fix["plans"] = sc.plans.duplicate(true)
+	snapshot_fix["plans"][0]["points"] = [Vector2(11.2, 5.2), Vector2(14.9, 5.1)]
+	snapshot_fix["plans"][1]["points"] = [Vector2(26.4, 6.0)]
+	snapshot_fix["plans"][2]["points"] = [Vector2(15.55, 6.1)]
+	var fh: FileAccess = FileAccess.open("user://saves/slot2.sav", FileAccess.WRITE)
+	fh.store_var(snapshot_fix)
+	fh.close()
+	var old := GameState.new(MapData.new(1985))
+	_check(old.load_game("slot2") and old.plans[0].points == [Vector2(11.5, 5.5), Vector2(14.5, 5.5)] and old.plans[1].points == [Vector2(26.5, 6.5)] and old.plans[2].points == [Vector2(15.5, 6.5)], "points of an old save are snapped to cell centers on load")
+
 	for slot in ["slot2", "slot3"]:
 		sv.delete_save(slot)
 	print("SAVE CHECK: pass=%d fail=%d" % [_pass, _fail])

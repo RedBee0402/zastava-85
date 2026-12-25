@@ -157,6 +157,16 @@ func _tile_of(pos: Vector2) -> Vector2i:
 	return Vector2i(clampi(int(floor(pos.x)), 0, COLS - 1), clampi(int(floor(pos.y)), 0, ROWS - 1))
 
 
+## Центр клетки с координатами (cx, cy) — в этих точках привязаны маршруты нарядов.
+static func cell_center(cx: int, cy: int) -> Vector2:
+	return Vector2(float(cx) + 0.5, float(cy) + 0.5)
+
+
+## Привязка точки к клетке: возвращает центр клетки, в которой находится точка.
+static func snap_cell(pos: Vector2) -> Vector2:
+	return Vector2(clampf(floor(pos.x), 0.0, float(COLS - 1)) + 0.5, clampf(floor(pos.y), 0.0, float(ROWS - 1)) + 0.5)
+
+
 func terrain_at(pos: Vector2) -> int:
 	var t: Vector2i = _tile_of(pos)
 	return terrain[t.y][t.x]

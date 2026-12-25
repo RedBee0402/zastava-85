@@ -170,9 +170,12 @@ func _get_tooltip(at_position: Vector2) -> String:
 		if state.mode == "planning" and editor.is_empty():
 			txt += "\nЛКМ — выбрать наряд, ПКМ — снять выделение."
 		elif not editor.is_empty():
-			txt += "\nЛКМ — указать точку, ПКМ — отменить последнюю."
+			if str(editor.get("type", "")) == "boat":
+				txt += "\nЛКМ — указать точку на русле реки, ПКМ — отменить последнюю."
+			else:
+				txt += "\nЛКМ — выбрать клетку (точка встанет в её центр), ПКМ — отменить последнюю."
 		elif state.mode == "execution":
-			txt += "\nВыберите наряд и кликните, чтобы направить его сюда."
+			txt += "\nВыберите наряд и кликните по клетке, чтобы направить его туда."
 		return txt
 	return ""
 
@@ -194,6 +197,7 @@ func _draw() -> void:
 	_draw_river_and_roads()
 	_draw_border_zone(full)
 	_draw_grid(full)
+	_draw_sector_bounds(full)
 	_draw_sensors()
 	_draw_decor(full)
 	_draw_outpost_and_village(full)
@@ -400,10 +404,10 @@ func _draw_border_zone(full: Rect2) -> void:
 	for i in range(4):
 		var c := to_px(Vector2(float(i) * 8.0 + 4.0, 0.62))
 		if _compact:
-			_text_center(c, str(i + 1), 15, Color(0.44, 0.26, 0.14, 0.68), Ui.font_mono)
+			_text_center(c, str(i + 1), 15, Color(0.40, 0.23, 0.11, 0.88), Ui.font_mono)
 		else:
-			_text_center(c + Vector2(-14, 0), "СЕКТОР", 9, Color(0.38, 0.27, 0.15, 0.7), Ui.font_mono)
-			_text_center(c + Vector2(22, 1), str(i + 1), 24, Color(0.44, 0.26, 0.14, 0.7), Ui.font_mono)
+			_text_center(c + Vector2(-14, 0), "СЕКТОР", 9, Color(0.36, 0.24, 0.11, 0.88), Ui.font_mono)
+			_text_center(c + Vector2(22, 1), str(i + 1), 24, Color(0.40, 0.23, 0.11, 0.9), Ui.font_mono)
 	# граница (штрих-пунктир)
 	var y: float = MapData.BORDER_Y
 	var x: float = 0.0
@@ -477,6 +481,37 @@ func _draw_grid(full: Rect2) -> void:
 		_text_center(Vector2(_origin.x + (float(i) + 0.5) * _tp, full.end.y - 8.0), "%02d" % (i + 1), maxi(8, int(_tp * 0.28)), Color(0.2, 0.17, 0.1, 0.5), Ui.font_mono)
 	for j in range(0, MapData.ROWS, 4):
 		_text_center(Vector2(full.position.x + 10.0, _origin.y + (float(j) + 0.5) * _tp), "%02d" % (j + 1), maxi(8, int(_tp * 0.28)), Color(0.2, 0.17, 0.1, 0.5), Ui.font_mono)
+
+
+## Границы секторов (каждые 8 клеток по фронту): вертикальные штриховые линии на всю карту.
+func _draw_sector_bounds(full: Rect2) -> void:
+	var col := Color(0.42, 0.28, 0.12, 0.58)
+	if _snow:
+		col = Color(0.30, 0.38, 0.52, 0.60)
+	var w: float = maxf(1.6, _tp * 0.06)
+	var dash: float = maxf(5.0, _tp * 0.36)
+	var gap: float = maxf(3.5, _tp * 0.24)
+	var border_y: float = to_px(Vector2(0.0, MapData.BORDER_Y)).y
+	for i in range(1, 4):
+		var x: float = _origin.x + float(i * 8) * _tp
+		var y: float = full.position.y + 0.5
+		while y < full.end.y - 0.5:
+			var y2: float = minf(y + dash, full.end.y - 0.5)
+			draw_line(Vector2(x, y), Vector2(x, y2), col, w, true)
+			y += dash + gap
+		# короткие засечки у верхнего края и на линии границы, чтобы граница читалась сразу
+		draw_line(Vector2(x, full.position.y), Vector2(x, full.position.y + _tp * 0.16), col, w + 0.8, true)
+		draw_line(Vector2(x, border_y - _tp * 0.11), Vector2(x, border_y + _tp * 0.11), col, w + 0.8, true)
+
+
+## Подсветка клетки: квадрат по границам клетки с лёгкой заливкой.
+func _draw_cell_box(tile: Vector2, col: Color, fill_alpha: float = 0.14, lw: float = 1.8) -> void:
+	var tx: int = int(floor(tile.x))
+	var ty: int = int(floor(tile.y))
+	var r := Rect2(_origin + Vector2(tx, ty) * _tp, Vector2(_tp, _tp)).grow(-1.0)
+	if fill_alpha > 0.0:
+		draw_rect(r, Color(col.r, col.g, col.b, fill_alpha), true)
+	draw_rect(r, Color(col.r, col.g, col.b, 0.9), false, lw)
 
 
 func _draw_sensors() -> void:
@@ -593,6 +628,8 @@ func _draw_plan_routes() -> void:
 				if sel and tpath.size() >= 2:
 					_draw_path_dashed(tpath, Color(0.15, 0.25, 0.16, 0.55), 2.0)
 				var ring: float = _approx_ring(p)
+				if sel:
+					_draw_cell_box(pt, Color(0.12, 0.30, 0.32), 0.12, 1.6)
 				_draw_fill_circle(to_px(pt), ring * _tp, Color(0.12, 0.3, 0.32, 0.13 if sel else 0.06))
 				_draw_dashed_circle(to_px(pt), ring * _tp, Color(0.12, 0.3, 0.32, 0.8 if sel else 0.38), 2.0 if sel else 1.5)
 				_plan_markers(p, sel)
@@ -718,6 +755,8 @@ func _draw_post_marker(p: Dictionary, at: Vector2, sel: bool) -> void:
 func _draw_waypoints(points: Array, col: Color) -> void:
 	var wr: float = 7.5 if _compact else 9.0
 	for i in range(points.size()):
+		# точка маршрута привязана к клетке — подсвечиваем её квадратом
+		_draw_cell_box(points[i], col, 0.12, 1.6)
 		var px: Vector2 = to_px(points[i])
 		draw_circle(px, wr, col)
 		draw_arc(px, wr, 0.0, TAU, 20, Ui.C_CREAM, 1.6, true)
@@ -878,14 +917,17 @@ func _draw_editor_preview() -> void:
 			_draw_path_dashed(route, Color(0.2, 0.25, 0.18, 0.6), 2.0)
 	if type in ["secret", "kpp"] and pts.size() == 1:
 		var px: Vector2 = to_px(pts[0])
+		_draw_cell_box(pts[0], Color(0.80, 0.58, 0.14), 0.16, 2.0)
 		var rr: float = (3.0 if type == "secret" else 1.95) * _tp
 		_draw_fill_circle(px, rr, Color(0.85, 0.65, 0.2, 0.12))
 		_draw_dashed_circle(px, rr, Color(0.62, 0.45, 0.12, 0.85), 2.0)
-	# точки
+	# точки (наземные — строго в центре клетки, квадрат клетки подсвечен)
 	for i in range(pts.size()):
 		var px2: Vector2 = to_px(pts[i])
 		if type == "boat":
 			px2 = to_px(map.river_pos(map.river_project(pts[i])))
+		else:
+			_draw_cell_box(pts[i], Color(0.82, 0.60, 0.15) if valid else Color(0.70, 0.22, 0.15), 0.16, 1.8)
 		var col2: Color = Color(0.82, 0.58, 0.15, 1.0) if valid else Color(0.70, 0.22, 0.15, 1.0)
 		var pr2: float = 9.0 if _compact else 11.0
 		draw_circle(px2, pr2, col2)
@@ -894,10 +936,36 @@ func _draw_editor_preview() -> void:
 
 
 func _draw_hover(full: Rect2) -> void:
-	if not _in_map(hover_tile) or not editor.is_empty():
+	if not _in_map(hover_tile):
 		return
 	var tx: int = int(floor(hover_tile.x))
 	var ty: int = int(floor(hover_tile.y))
+	if not editor.is_empty():
+		# в редакторе показываем, к какой клетке привяжется точка (центр клетки)
+		var etype: String = str(editor.get("type", "foot"))
+		if etype == "reserve":
+			return
+		if etype == "boat":
+			# лодка идёт по руслу: показываем проекцию на реку
+			var bp: Vector2 = map.river_pos(map.river_project(hover_tile))
+			var bpx: Vector2 = to_px(bp)
+			var br: float = 7.0 if _compact else 9.0
+			draw_circle(bpx, br, Color(0.82, 0.58, 0.15, 0.28))
+			draw_arc(bpx, br, 0.0, TAU, 20, Color(0.55, 0.38, 0.08, 0.95), 2.0, true)
+			if not _compact:
+				_label_box(Vector2(full.position.x + 8.0, full.end.y - 26.0), "Лодочный дозор · точка на русле реки", 10, Ui.C_CREAM, Color(0.12, 0.14, 0.1, 0.78), Ui.font_mono, 3.0)
+			return
+		# наземные наряды: подсветка клетки и прицел в её центре
+		_draw_cell_box(Vector2(tx + 0.5, ty + 0.5), Color(0.55, 0.38, 0.08), 0.20 if _compact else 0.24, 2.0)
+		var cc: Vector2 = to_px(Vector2(tx + 0.5, ty + 0.5))
+		var cr: float = 5.0 if _compact else 6.5
+		draw_arc(cc, cr, 0.0, TAU, 18, Color(0.52, 0.35, 0.07, 0.95), 2.0, true)
+		draw_circle(cc, 2.0, Color(0.52, 0.35, 0.07, 0.95))
+		if not _compact:
+			var tname: String = MapData.TERRAIN_NAMES[map.terrain[ty][tx]]
+			var txt2: String = "%02d-%02d · %s · точка в центре клетки" % [tx + 1, ty + 1, tname]
+			_label_box(Vector2(full.position.x + 8.0, full.end.y - 26.0), txt2, 10, Ui.C_CREAM, Color(0.12, 0.14, 0.1, 0.78), Ui.font_mono, 3.0)
+		return
 	var r := Rect2(_origin + Vector2(tx, ty) * _tp, Vector2(_tp, _tp))
 	draw_rect(r, Color(0.95, 0.80, 0.35, 0.42 if _compact else 0.55), false, 2.0)
 	if _compact:
