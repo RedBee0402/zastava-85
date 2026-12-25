@@ -21,6 +21,31 @@ var day: int = 1
 var rating: float = 50.0
 var difficulty: String = "normal"
 var daily_task: Dictionary = {}     # задача дня: {"id", "text", "bonus", "done", ...}
+# --- хозяйство заставы (волна 4)
+var ksp_fresh: float = 80.0        # свежесть вспашки КСП 0..100
+var ksp_profile: float = 65.0      # качество профилирования КСП 0..100
+var uaz_cond: float = 80.0
+var boat_cond: float = 85.0
+var line_ready: float = 20.0       # готовность рубежа прикрытия 0..100
+var parts: int = 2                 # запчасти
+var works_today: Array = []        # [{kind, worker_ids, start, end, started, done}]
+var works_done_log: Array = []     # [{kind, text}] — для разбора суток
+var uaz_used_today: bool = false
+var boat_used_today: bool = false
+var last_day_detained: int = 0
+# --- события с выбором (волна 5)
+var modifiers: Dictionary = {}     # модификаторы на сутки: {"detect": ±, "power": ±}
+var event_flags: Dictionary = {}
+var pending_event: Dictionary = {}     # утреннее событие, ждущее выбора в планировании
+var pending_choice: Dictionary = {}    # дневное событие, ждущее выбора в ходе суток
+var choice_pending: bool = false
+var midday_plan: String = ""           # запланированное дневное событие на сутки
+var choice_time: float = 0.0           # когда оно может сработать
+var last_detained_sector: int = 0      # сектор последнего задержания (нарушители меняют тактику)
+var force_razbor: bool = false         # на следующее утро — вынужденный «Разбор в отряде»
+var scheduled_events: Array = []       # [{day, id}] — отложенные события цепочек
+var chronicle: Array = []              # записи о решениях для истории
+var last_choice_text: String = ""      # текст последнего выбора (для разбора)
 var day_time: float = 0.0
 var weather: String = "clear"
 var priority_sector: int = 2
@@ -81,7 +106,7 @@ func night_vis_factor() -> float:
 
 
 func boat_speed() -> float:
-	return MapData.BOAT_SPEED * (1.2 if has_upgrade("boat_motor") else 1.0)
+	return MapData.BOAT_SPEED * (1.2 if has_upgrade("boat_motor") else 1.0) * _tech_factor(boat_cond)
 
 
 func difficulty_info() -> Dictionary:
@@ -98,6 +123,34 @@ func penalty_mult() -> float:
 
 func has_snow_cover() -> bool:
 	return weather in ["snow", "blizzard"] or day >= 9
+
+
+## Сброс хозяйства заставы и событийной памяти в начале кампании.
+func _reset_outpost_campaign() -> void:
+	ksp_fresh = 80.0
+	ksp_profile = 65.0
+	uaz_cond = 80.0
+	boat_cond = 85.0
+	line_ready = 20.0
+	parts = 3 if difficulty == "easy" else (1 if difficulty == "hard" else 2)
+	works_today = []
+	works_done_log = []
+	uaz_used_today = false
+	boat_used_today = false
+	last_day_detained = 0
+	modifiers = {}
+	event_flags = {}
+	pending_event = {}
+	pending_choice = {}
+	choice_pending = false
+	scheduled_events = []
+	chronicle = []
+	last_choice_text = ""
+	var base_m: float = 65.0 if difficulty == "easy" else (55.0 if difficulty == "hard" else 60.0)
+	for s in soldiers:
+		s["morale"] = clampf(base_m + float((int(s.id) * 7) % 11 - 5), 0.0, 100.0)
+		if not s.has("trait"):
+			s["trait"] = str(GameData.TRAIT_BY_ID.get(int(s.id), ""))
 
 
 func _init(map_data: MapData = null) -> void:
@@ -127,6 +180,7 @@ func start_campaign(seed_val: int = -1, diff: String = "") -> void:
 	soldiers = GameData.make_roster()
 	for s in soldiers:
 		s.fatigue = rng.randf_range(5.0, 22.0)
+	_reset_outpost_campaign()
 	stats = _empty_stats()
 	next_plan_id = 1
 	upgrades = []
@@ -171,17 +225,52 @@ func setup_day() -> void:
 	boat_ready_t = 0.0
 	intel_boost = false
 	daily_task = {}
+	works_today = []
+	works_done_log = []
+	uaz_used_today = false
+	boat_used_today = false
+	modifiers = {}
+	pending_event = {}
+	pending_choice = {}
+	choice_pending = false
+	midday_plan = ""
+	choice_time = 0.0
+	last_choice_text = ""
 	_build_weather()
+	if day > 1:
+		_outpost_decay_day()
 	# раненые и больные выздоравливают (с «фельдшером» — вдвое быстрее)
 	if day > 1:
 		_recover_soldiers()
+		_refresh_away_and_temps()
 	# повышения квалификации, заработанные вчера
 	for ev in pending_levelups:
 		events_today.append(ev)
 	pending_levelups = []
 	_generate_events()
 	_generate_day()
+	# события с выбором (волна 5): план дневного события и утреннее донесение
+	if GameData.WAVE5_ENABLED:
+		if day >= 2 and rng.randf() < 0.4:
+			midday_plan = str(GameData.MIDDAY_EVENT_ORDER[rng.randi_range(0, GameData.MIDDAY_EVENT_ORDER.size() - 1)])
+			choice_time = round(rng.randf_range(600.0, 930.0) / 5.0) * 5.0
+		_roll_morning_event()
 	log_msg("День %d. %s. Погода: %s." % [day, GameData.date_text(day), weather_info().name], "info")
+
+
+## Возвращает в строй отсутствовавших (увольнение) и убирает стажёров с истёкшим сроком.
+func _refresh_away_and_temps() -> void:
+	for s in soldiers:
+		if str(s.status) == "away":
+			s.status = "ok"
+			s.erase("away_text")
+	var keep: Array = []
+	for s in soldiers:
+		if s.has("temp_until") and day > int(s.get("temp_until", 0)) and str(s.status) != "killed":
+			log_msg("Стажёр %s убыл в училище." % soldier_name(int(s.id), false), "muted")
+			continue
+		keep.append(s)
+	soldiers = keep
 
 
 func _build_weather() -> void:
@@ -296,6 +385,20 @@ func _generate_events() -> void:
 				events_today.append({"kind": "warn", "text": "К вечеру похолодало и пошёл снег: видимость хуже, но следы сохраняются дольше."})
 
 
+## Сектор нарушения. После вчерашних задержаний нарушители чаще меняют участок.
+func _pick_violator_sector(t: String) -> int:
+	if t == "poachers":
+		return 4
+	if GameData.WAVE5_ENABLED and last_day_detained > 0 and last_detained_sector > 0 and rng.randf() < 0.65:
+		var secs: Array = []
+		for s in range(1, 5):
+			if s != last_detained_sector:
+				secs.append(s)
+		if not secs.is_empty():
+			return int(secs[rng.randi_range(0, secs.size() - 1)])
+	return rng.randi_range(1, 4)
+
+
 func _pick_weighted(weights: Dictionary) -> String:
 	var total: float = 0.0
 	for k in weights.keys():
@@ -345,6 +448,10 @@ func _gen_time_for(type: String, period: String) -> float:
 
 
 func _generate_day() -> void:
+	# обещание осведомителя: сегодня разведка точная
+	if bool(event_flags.get("next_intel_reliable", false)):
+		intel_boost = true
+		event_flags.erase("next_intel_reliable")
 	var count: int = int(DAY_COUNTS[clampi(day - 1, 0, DAY_COUNTS.size() - 1)])
 	if difficulty == "hard" and day >= int(difficulty_info().extra_from_day):
 		count += 1   # напряжённая сложность: с 7-х суток на одного нарушителя больше
@@ -382,7 +489,7 @@ func _generate_day() -> void:
 		if t == "decoy":
 			decoy_periods.append(period)
 			continue
-		var sector: int = 4 if t == "poachers" else rng.randi_range(1, 4)
+		var sector: int = _pick_violator_sector(t)
 		var tm: float = _gen_time_for(t, period)
 		reals.append({"type": t, "sector": sector, "time": tm, "period": period})
 	# отвлекающие группы привязываем к реальным нарушениям
@@ -795,6 +902,10 @@ func is_soldier_busy(sid: int, ws: float, we: float, exclude_id: int = -1) -> bo
 			continue
 		if ws < float(p.busy_end) - 0.01 and float(p.busy_start) < we - 0.01:
 			return true
+	for w in works_today:
+		if (w.worker_ids as Array).has(sid):
+			if ws < float(w.end) - 0.01 and float(w.start) < we - 0.01:
+				return true
 	return false
 
 
@@ -819,6 +930,9 @@ func soldier_busy_plan(sid: int, exclude_id: int = -1) -> Dictionary:
 			continue
 		if int(p.commander_id) == sid or p.member_ids.has(sid):
 			return p
+	for w in works_today:
+		if (w.worker_ids as Array).has(sid):
+			return {"id": -1, "label": GameData.work_name(str(w.kind), has_snow_cover()), "type": "work"}
 	return {}
 
 
@@ -1147,6 +1261,11 @@ func compute_plan_draft(type: String, points: Array, start: float, duration: flo
 		errs.append("Моторная лодка в ремонте до %s — начните смену позже." % clock_str(boat_ready_t))
 	if type == "mobile" and start < uaz_ready_t - 0.01:
 		errs.append("УАЗ в ремонте до %s — начните смену позже." % clock_str(uaz_ready_t))
+	# сильно изношенная техника не выйдет, пока её не отремонтируют
+	if type == "mobile" and uaz_cond < 10.0:
+		errs.append("УАЗ неисправен — сначала отремонтируйте машину (работа «Ремонт УАЗ»).")
+	if type == "boat" and boat_cond < 10.0:
+		errs.append("Лодка неисправна — сначала отремонтируйте её (работа «Ремонт лодки»).")
 	# проверка существования тревожной группы
 	if type == "reserve":
 		for p in plans:
@@ -1182,6 +1301,7 @@ func _reset_plan_runtime(p: Dictionary) -> void:
 	p.active = false
 	p.finished = false
 	p.started = false
+	p.no_uaz = false
 	p.state = "scheduled"
 	p.pos = MapData.OUTPOST
 	p.path = []
@@ -1370,6 +1490,7 @@ func advance(dt: float) -> void:
 	_start_due_plans()
 	_check_events()
 	_update_fatigue(dt)
+	_update_works()
 	_update_violators(dt)
 	_update_plans(dt)
 	_sync_alerts()
@@ -1382,6 +1503,17 @@ func advance(dt: float) -> void:
 func _check_events() -> void:
 	if inspection_pending and not inspection_done and day_time >= inspection_time:
 		_run_inspection()
+	# дневное событие с выбором
+	if GameData.WAVE5_ENABLED and not midday_plan.is_empty() and not choice_pending and day_time >= choice_time and unhandled_alerts().is_empty():
+		var mid: String = midday_plan
+		midday_plan = ""
+		if mid == "civilian_ksp" and int(day_stats.detained) >= 1 and rng.randf() < 0.5:
+			mid = "detained_talks"
+		var evm: Dictionary = _make_event(mid)
+		if not evm.is_empty():
+			pending_choice = evm
+			choice_pending = true
+			pause_pending = true
 
 
 func _run_inspection() -> void:
@@ -1436,7 +1568,20 @@ func _begin_plan(p: Dictionary) -> void:
 	if p.type == "reserve":
 		p.state = "reserve_idle"
 		return
+	if p.type == "mobile":
+		uaz_used_today = true
+		if uaz_cond < 40.0 and rng.randf() < (40.0 - uaz_cond) * 0.008:
+			uaz_cond = 15.0
+			p.no_uaz = true
+			log_msg("УАЗ заглох — мобильный дозор «%s» выходит пешком." % p.label, "bad")
 	if p.type == "boat":
+		boat_used_today = true
+		if boat_cond < 40.0 and rng.randf() < (40.0 - boat_cond) * 0.008:
+			boat_cond = 15.0
+			log_msg("Моторная лодка не заводится — лодочный дозор «%s» не вышел." % p.label, "bad")
+			p.started = false
+			_finish_plan(p, true)
+			return
 		p.state = "route"
 		p.run_seq = p.points.duplicate()
 		p.boat_s = map.river_project(p.run_seq[0])
@@ -1535,11 +1680,14 @@ func _mobile_active() -> bool:
 
 
 func _plan_ground_mode(p: Dictionary) -> String:
-	# мобильный дозор едет на УАЗ (пока машина не в ремонте)
+	# мобильный дозор едет на УАЗ (пока машина не в ремонте и не заглохла)
 	if p.type == "mobile":
+		if bool(p.get("no_uaz", false)):
+			return "foot"
 		return "uaz" if day_time >= uaz_ready_t else "foot"
-	# пока УАЗ в ремонте или занят мобильным дозором, тревожная группа выходит пешком
-	if p.type == "reserve" and p.driver and day_time >= uaz_ready_t and not _mobile_active():
+	# пока УАЗ в ремонте, сильно изношен или занят мобильным дозором, тревожная группа выходит пешком
+	if p.type == "reserve" and p.driver and day_time >= uaz_ready_t and uaz_cond >= 30.0 and not _mobile_active():
+		uaz_used_today = true
 		return "uaz"
 	return "foot"
 
@@ -1547,7 +1695,7 @@ func _plan_ground_mode(p: Dictionary) -> String:
 func _plan_speed_at(p: Dictionary, pos: Vector2, mode: String) -> float:
 	var ff: float = 1.0 - 0.13 * _plan_avg_fatigue(p) / 100.0
 	if mode == "uaz":
-		return maxf(map.uaz_speed_at(pos) * ff, 0.04)
+		return maxf(map.uaz_speed_at(pos) * ff * _tech_factor(uaz_cond) * (1.0 + float(modifiers.get("speed", 0.0))), 0.04)
 	var base: float = MapData.FOOT_BASE_SPEED
 	if p.type == "reserve":
 		base = 0.15
@@ -1557,7 +1705,7 @@ func _plan_speed_at(p: Dictionary, pos: Vector2, mode: String) -> float:
 		base *= 1.45      # выдвижение ускоренным шагом
 	elif p.state == "retreat":
 		base *= 1.30
-	return maxf(base * map.foot_factor(pos) * ff, 0.02)
+	return maxf(base * map.foot_factor(pos) * ff * (1.0 + float(modifiers.get("speed", 0.0))), 0.02)
 
 
 func _move_plan_path(p: Dictionary, dt: float, mode: String) -> void:
@@ -2085,6 +2233,12 @@ func _on_path_finished(v: Dictionary) -> void:
 			v.state = "looting"
 			v.dwell_until = day_time + 10.0
 		else:
+			if v.type == "armed":
+				# оборудованный рубеж прикрытия может отбросить группу от узла связи
+				var repel_chance: float = clampf((line_ready - 40.0) / 60.0, 0.0, 1.0)
+				if repel_chance > 0.0 and rng.randf() < repel_chance:
+					_escape_repelled(v)
+					return
 			_escape(v, _reached_text(v))
 
 
@@ -2121,9 +2275,10 @@ func _flee_text(v: Dictionary) -> String:
 func _on_cross_ksp(v: Dictionary) -> void:
 	v.crossed = true
 	v.cross_pos = Vector2((v.pos as Vector2).x, MapData.KSP_Y)
-	if v.type != "car":
-		# автомобиль идёт по тракту и следов на КСП не оставляет
-		traces.append({"pos": v.cross_pos, "t": day_time, "vid": int(v.id), "kind": "ksp", "discovered": false})
+	# автомобиль идёт по тракту и следов на КСП не оставляет;
+	# на выветренной полосе (свежесть < 35) следы тоже не читаются
+	if v.type != "car" and ksp_fresh >= 35.0:
+		traces.append({"pos": v.cross_pos, "t": day_time, "vid": int(v.id), "kind": "ksp", "discovered": false, "good_profile": ksp_profile >= 45.0})
 	var best_s: int = -1
 	var best_d: float = 999.0
 	for i in range(MapData.SENSORS_X.size()):
@@ -2266,6 +2421,24 @@ func _escape(v: Dictionary, text: String) -> void:
 	_close_violator_alerts(v)
 
 
+## Вооружённая группа дошла до узла связи, но рубеж прикрытия её отбросил: малый штраф вместо диверсии.
+func _escape_repelled(v: Dictionary) -> void:
+	if v.result != "":
+		return
+	v.state = "escaped"
+	v.result = "escaped"
+	v.points = -maxi(1, int(round(6.0 * penalty_mult())))
+	var txt: String = "Рубеж прикрытия не пустил вооружённую группу к узлу связи — группа отошла за границу."
+	v.result_text = txt
+	_apply_points(v.points, "Отбит рубежом прикрытия: Вооружённая группа (сектор №%d)" % int(v.sector))
+	day_stats.escaped += 1
+	if int(v.sector) == priority_sector:
+		order_failed = true
+	add_alert("escape", "РУБЕЖ ПРИКРЫТИЯ", txt + " Оценка: %+d." % int(v.points), v.pos, 0.7, {"violator_id": int(v.id)})
+	log_msg("Тревога: " + txt, "alarm")
+	_close_violator_alerts(v)
+
+
 func _apply_points(pts: int, text: String) -> void:
 	rating = clampf(rating + float(pts), 0.0, 100.0)
 	day_events.append({"text": text, "points": pts})
@@ -2312,8 +2485,12 @@ func _raise_trace_alert(tr: Dictionary, p: Dictionary, age: float) -> void:
 		limit *= 0.45
 	elif weather in ["snow", "blizzard"]:
 		limit *= 1.25
+	var good_prof: bool = bool(tr.get("good_profile", true))
+	if tr.kind == "ksp":
+		limit *= 1.25 if good_prof else 0.8
 	var track_ok: bool = age <= limit and not v.is_empty() and _v_is_active(v) and p.type != "boat"
-	var text: String = "Наряд «%s» обнаружил: %s. Свежесть следа ~%d мин. Вероятное направление — в глубину участка." % [p.label, ktxt, int(age)]
+	var dir_txt: String = "Вероятное направление — в глубину участка." if good_prof else "След смазан — направление неясно."
+	var text: String = "Наряд «%s» обнаружил: %s. Свежесть следа ~%d мин. %s" % [p.label, ktxt, int(age), dir_txt]
 	add_alert("trace", "ОБНАРУЖЕНЫ СЛЕДЫ", text, tr.pos, 0.95, {"violator_id": int(tr.vid), "plan_id": int(p.id), "track_ok": track_ok})
 	log_msg("Наряд «%s»: обнаружены следы (свежесть ~%d мин)." % [p.label, int(age)], "alarm")
 
@@ -2369,6 +2546,10 @@ func _trace_radius(p: Dictionary) -> float:
 	var base: float = {"foot": 0.80, "secret": 0.95, "kpp": 0.75, "boat": 0.95, "reserve": 0.65, "mobile": 0.70}.get(p.type, 0.75)
 	if p.dog:
 		base += 1.0
+		for sid in plan_people(p):
+			if _has_trait(soldier(int(sid)), "dog_hand"):
+				base += 0.3
+				break
 	if _plan_has_spec(p, "следопыт"):
 		base += 0.35
 	if p.state == "reserve_idle":
@@ -2398,6 +2579,10 @@ func _detect_radius(p: Dictionary, v: Dictionary) -> float:
 		r += 0.55 * (0.8 if is_night() else 1.0)
 	if p.type == "boat":
 		r *= 1.15
+	# мораль, черты бойцов, модификаторы суток и оборудованный рубеж прикрытия у заставы
+	r *= _plan_detect_mod(p)
+	if (p.pos as Vector2).distance_to(MapData.OUTPOST) <= 3.0 and line_ready > 0.0:
+		r += line_ready / 100.0
 	var stealth: float = float(GameData.VIOLATORS[v.type].stealth)
 	if v.type == "poachers":
 		if v.state == "looting":
@@ -2545,7 +2730,7 @@ func _check_encounters() -> void:
 
 func _resolve_encounter(p: Dictionary, v: Dictionary) -> void:
 	var vinfo: Dictionary = GameData.VIOLATORS[v.type]
-	var pp: float = _plan_power(p)
+	var pp: float = _plan_power(p) * _plan_power_mod(p)
 	if p.type in ["secret", "kpp"] and p.state == "post":
 		pp *= 1.2
 	if p.type == "mobile":
@@ -2555,6 +2740,10 @@ func _resolve_encounter(p: Dictionary, v: Dictionary) -> void:
 		ep *= 0.82
 	elif v.state == "returning":
 		ep *= 0.9
+	# рубеж прикрытия усиливает оборону у заставы
+	if v.type == "armed" and (v.pos as Vector2).distance_to(MapData.OUTPOST) <= 3.5 and line_ready > 0.0:
+		pp *= 1.0 + 0.30 * line_ready / 100.0
+		ep *= 1.0 - 0.20 * line_ready / 100.0
 	var pwin: float = pow(pp, 1.8) / (pow(pp, 1.8) + pow(ep, 1.8))
 	if rng.randf() < pwin:
 		_detain(p, v)
@@ -2594,6 +2783,7 @@ func _detain(p: Dictionary, v: Dictionary) -> void:
 		day_stats.cars += 1
 	v.result_text = "Задержан нарядом «%s»%s." % [p.label, extra]
 	day_stats.detained += 1
+	last_detained_sector = int(v.sector)
 	_apply_points(v.points, "Задержан: %s (сектор №%d)" % [info.name, v.sector])
 	log_msg("Наряд «%s» задержал: %s%s." % [p.label, info.name.to_lower(), extra], "good")
 	_close_violator_alerts(v)
@@ -2722,6 +2912,8 @@ func _finish_day() -> void:
 			log_msg("Задача дня выполнена: %s (+%d к оценке)." % [str(daily_task.text), int(daily_task.bonus)], "good")
 		else:
 			log_msg("Задача дня не выполнена: %s." % str(daily_task.text), "muted")
+	# хозяйство заставы: износ техники, мораль, «душа компании»
+	var outpost_lines: Array = _outpost_after_day()
 	for k in stats.keys():
 		stats[k] = stats.get(k, 0) + day_stats.get(k, 0)
 	day_results = []
@@ -2739,10 +2931,18 @@ func _finish_day() -> void:
 		"stats": day_stats.duplicate(true),
 		"levelups": levelups.duplicate(true),
 		"task": daily_task.duplicate(true),
+		"works": works_done_log.duplicate(true),
+		"outpost": outpost_lines.duplicate(),
+		"decision": last_choice_text,
 	}
 	# награда командования после 4-х и 8-х суток
 	if day in GameData.REWARD_DAYS:
 		_roll_reward()
+	# незавершённые дневные события и отложенные донесения сгорают вместе с сутками
+	pending_choice = {}
+	choice_pending = false
+	pending_event = {}
+	midday_plan = ""
 	mode = "debrief"
 	speed = 0
 	pause_pending = true
@@ -2761,6 +2961,616 @@ func end_day_continue() -> void:
 	mode = "planning"
 
 
+# ================================================================ события с выбором
+
+func _morning_event_ok(ev_id: String) -> bool:
+	if not GameData.CHOICE_EVENTS.has(ev_id):
+		return false
+	var ed: Dictionary = GameData.CHOICE_EVENTS[ev_id]
+	if day < int(ed.get("min_day", 1)) or day > int(ed.get("max_day", 99)):
+		return false
+	match ev_id:
+		"sergeant_leave":
+			for s in soldiers:
+				if bool(s.commander) and str(s.status) == "ok" and not _is_officer(s):
+					return true
+			return false
+		"shepherd":
+			return not (weather in ["storm", "blizzard"])
+		"spare_parts_offer":
+			return parts >= 1 and not bool(event_flags.get("helped_neighbors", false)) and not bool(event_flags.get("neighbors_paid", false))
+		"trainee":
+			if bool(event_flags.get("had_trainee", false)):
+				return false
+			for s in soldiers:
+				if int(s.id) == 24:
+					return false
+			return true
+	return true
+
+
+func _make_event(ev_id: String) -> Dictionary:
+	var ed: Dictionary = GameData.CHOICE_EVENTS.get(ev_id, {})
+	if ed.is_empty():
+		return {}
+	var ev: Dictionary = ed.duplicate(true)
+	ev["id"] = ev_id
+	ev["target"] = -1
+	if ev_id == "sergeant_leave":
+		var cands: Array = []
+		for s in soldiers:
+			if bool(s.commander) and str(s.status) == "ok" and not _is_officer(s):
+				cands.append(int(s.id))
+		if cands.is_empty():
+			return {}
+		ev["target"] = int(cands[rng.randi_range(0, cands.size() - 1)])
+	ev["text"] = str(ev.get("text", "")).replace("{name}", soldier_name(int(ev.get("target", -1)), true))
+	return ev
+
+
+## Утреннее донесение: сначала запланированные цепочки, затем случайное событие (45%).
+func _roll_morning_event() -> void:
+	pending_event = {}
+	if day <= 1 or not GameData.WAVE5_ENABLED:
+		return
+	# мир реагирует: низкая мораль и отсутствие воспитательной работы — вынужденный разбор
+	if force_razbor:
+		force_razbor = false
+		var evr: Dictionary = _make_event("razbor")
+		if not evr.is_empty():
+			pending_event = evr
+			return
+	for i in range(scheduled_events.size()):
+		var se: Dictionary = scheduled_events[i]
+		if int(se.get("day", 0)) <= day:
+			scheduled_events.remove_at(i)
+			var ev0: Dictionary = _make_event(str(se.get("id", "")))
+			if not ev0.is_empty():
+				pending_event = ev0
+			return
+	if rng.randf() >= 0.45:
+		return
+	var cands: Array = []
+	var weights: Array = []
+	for ev_id in GameData.MORNING_EVENT_ORDER:
+		if _morning_event_ok(str(ev_id)):
+			cands.append(str(ev_id))
+			weights.append(float(GameData.CHOICE_EVENTS[ev_id].get("weight", 1.0)))
+	if cands.is_empty():
+		return
+	var total: float = 0.0
+	for w in weights:
+		total += w
+	var roll: float = rng.randf() * total
+	var chosen: String = str(cands[cands.size() - 1])
+	for i in range(cands.size()):
+		roll -= float(weights[i])
+		if roll <= 0.0:
+			chosen = str(cands[i])
+			break
+	var evx: Dictionary = _make_event(chosen)
+	if not evx.is_empty():
+		pending_event = evx
+
+
+## Применяет выбор игрока в событии (утреннем или дневном).
+func resolve_event_choice(ev: Dictionary, opt: Dictionary) -> void:
+	var title: String = str(ev.get("title", ""))
+	var opt_label: String = str(opt.get("label", ""))
+	last_choice_text = "%s — «%s»" % [title, opt_label]
+	chronicle.append("День %d: %s → %s" % [day, title, opt_label])
+	if chronicle.size() > 60:
+		chronicle.pop_front()
+	log_msg("Решение по событию «%s»: %s." % [title, opt_label], "info")
+	_apply_ops(opt.get("ops", []), ev)
+	if str(ev.get("phase", "morning")) == "morning":
+		pending_event = {}
+	else:
+		pending_choice = {}
+		choice_pending = false
+
+
+## Упрощённый выбор для автопрогонов и ИИ-тестов: первый вариант.
+func resolve_pending_choice_ai() -> void:
+	if not choice_pending or pending_choice.is_empty():
+		return
+	var opts: Array = pending_choice.get("options", [])
+	if opts.is_empty():
+		choice_pending = false
+		pending_choice = {}
+		return
+	resolve_event_choice(pending_choice, opts[0])
+
+
+func _apply_ops(ops: Array, ev: Dictionary) -> void:
+	for op in ops:
+		if op is Dictionary:
+			_apply_op(op, ev)
+
+
+func _pick_free_workers(count: int, ws: float, we: float, prefer_regular: bool = true) -> Array:
+	var first: Array = []
+	var second: Array = []
+	for s in soldiers:
+		if str(s.status) != "ok":
+			continue
+		if is_soldier_busy(int(s.id), ws, we):
+			continue
+		if prefer_regular and bool(s.commander):
+			second.append(s)
+		else:
+			first.append(s)
+	first.sort_custom(func(a, b): return float(a.fatigue) < float(b.fatigue))
+	second.sort_custom(func(a, b): return float(a.fatigue) < float(b.fatigue))
+	var out: Array = []
+	for s in first + second:
+		if out.size() >= count:
+			break
+		out.append(int(s.id))
+	return out
+
+
+func _apply_op(op: Dictionary, ev: Dictionary) -> void:
+	var kind: String = str(op.get("op", ""))
+	match kind:
+		"points":
+			var reason: String = str(op.get("text", str(ev.get("title", "Событие"))))
+			_apply_points(int(op.get("value", 0)), reason)
+		"morale_all":
+			add_morale_all(float(op.get("delta", 0.0)))
+		"absent_commander":
+			var tid: int = int(ev.get("target", -1))
+			var s: Dictionary = soldier(tid)
+			if not s.is_empty():
+				# сначала поднимаем настроение (пока боец в строю), затем отправляем в увольнение
+				add_morale_soldier(tid, float(op.get("morale", 0.0)))
+				s.status = "away"
+				s["away_text"] = "в увольнении"
+			add_morale_all(float(op.get("all", 0.0)))
+		"commander_morale":
+			add_morale_soldier(int(ev.get("target", -1)), float(op.get("delta", 0.0)))
+		"block_random":
+			var ws: float = float(op.get("start", 0.0))
+			var we: float = float(op.get("end", 0.0))
+			var ids: Array = _pick_free_workers(int(op.get("count", 1)), ws, we, true)
+			if not ids.is_empty():
+				works_today.append({"kind": "_absent", "label": str(op.get("label", "Поручение")), "worker_ids": ids, "start": ws, "end": we, "started": true, "done": true})
+				var nm: Array = []
+				for sid in ids:
+					nm.append(soldier_name(int(sid), false))
+				log_msg("%s: заняты %s." % [str(op.get("label", "Поручение")), ", ".join(nm)], "info")
+		"ksp_profile":
+			ksp_profile = clampf(ksp_profile + float(op.get("value", 0.0)), 0.0, 100.0)
+		"ksp_fresh":
+			ksp_fresh = clampf(ksp_fresh + float(op.get("value", 0.0)), 0.0, 100.0)
+		"uaz_cond":
+			uaz_cond = clampf(uaz_cond + float(op.get("value", 0.0)), 0.0, 100.0)
+		"boat_cond":
+			boat_cond = clampf(boat_cond + float(op.get("value", 0.0)), 0.0, 100.0)
+		"line_ready":
+			line_ready = clampf(line_ready + float(op.get("value", 0.0)), 0.0, 100.0)
+		"parts":
+			parts = clampi(parts + int(op.get("value", 0)), 0, 9)
+		"flag":
+			event_flags[str(op.get("key", ""))] = true
+		"clear_flag":
+			event_flags.erase(str(op.get("key", "")))
+		"chain":
+			var due: int = day + int(op.get("in_days", 1))
+			if due <= GameData.DAYS:
+				scheduled_events.append({"day": due, "id": str(op.get("id", ""))})
+		"intel_reliable_next":
+			event_flags["next_intel_reliable"] = true
+		"temp_soldier":
+			if soldier(24).is_empty():
+				var tr: Dictionary = GameData.make_trainee()
+				tr["temp_until"] = day + int(op.get("days", 2))
+				soldiers.append(tr)
+				log_msg("На заставу прибыл стажёр %s." % soldier_name(24, false), "info")
+		"stat":
+			var key: String = str(op.get("key", ""))
+			if day_stats.has(key):
+				day_stats[key] = day_stats.get(key, 0) + op.get("value", 0)
+		"redirect_plan":
+			var tp: Vector2 = Vector2(float(op.get("x", 10.0)), float(op.get("y", 10.0)))
+			var best_p: Dictionary = {}
+			var best_d: float = INF
+			for p in plans:
+				if not p.active or p.finished:
+					continue
+				if p.type == "reserve":
+					continue
+				if not p.state in ["route", "post", "manual", "search"]:
+					continue
+				var dd: float = (p.pos as Vector2).distance_to(tp)
+				if dd < best_d:
+					best_d = dd
+					best_p = p
+			if not best_p.is_empty():
+				order_move(int(best_p.id), tp, -1)
+		_:
+			pass
+
+
+# ================================================================ хозяйство заставы: показатели, мораль, техника, КСП, рубеж
+
+func _is_officer(s: Dictionary) -> bool:
+	return str(s.get("rank", "")) in ["ст. лейтенант", "прапорщик", "лейтенант", "капитан"]
+
+
+func outpost_morale() -> float:
+	var total: float = 0.0
+	var n: int = 0
+	for s in soldiers:
+		if s.status == "ok":
+			total += float(s.get("morale", 60.0))
+			n += 1
+	return total / float(n) if n > 0 else 0.0
+
+
+func add_morale_all(delta: float) -> void:
+	# общий подъём настроения касается всех, кто жив (в том числе раненых и отсутствующих)
+	for s in soldiers:
+		if str(s.status) != "killed":
+			s["morale"] = clampf(float(s.get("morale", 60.0)) + delta, 0.0, 100.0)
+
+
+func add_morale_soldier(sid: int, delta: float) -> void:
+	var s: Dictionary = soldier(sid)
+	if not s.is_empty() and s.status == "ok":
+		s["morale"] = clampf(float(s.get("morale", 60.0)) + delta, 0.0, 100.0)
+
+
+func _has_trait(s: Dictionary, key: String) -> bool:
+	return str(s.get("trait", "")) == key
+
+
+## Множитель обнаружения наряда: средняя мораль, черты бойцов, «уныние», модификаторы суток.
+func _plan_detect_mod(p: Dictionary) -> float:
+	var m: float = 0.92 + 0.16 * outpost_morale() / 100.0
+	m *= 1.0 + float(modifiers.get("detect", 0.0))
+	for sid in plan_people(p):
+		var s: Dictionary = soldier(int(sid))
+		if s.is_empty():
+			continue
+		match str(s.get("trait", "")):
+			"sharp":
+				m *= 1.06
+			"grumbler":
+				m *= 0.97
+		if float(s.get("morale", 60.0)) < 30.0:
+			m *= 0.92
+	return m
+
+
+## Множитель боевой мощи наряда: средняя мораль, черты, «уныние», модификаторы суток.
+func _plan_power_mod(p: Dictionary) -> float:
+	var m: float = 0.92 + 0.16 * outpost_morale() / 100.0
+	m *= 1.0 + float(modifiers.get("power", 0.0))
+	for sid in plan_people(p):
+		var s: Dictionary = soldier(int(sid))
+		if s.is_empty():
+			continue
+		match str(s.get("trait", "")):
+			"brave":
+				m *= 1.10
+			"green":
+				m *= 0.95
+		if float(s.get("morale", 60.0)) < 30.0:
+			m *= 0.90
+	return m
+
+
+func _tech_factor(cond: float) -> float:
+	if cond < 20.0:
+		return 0.8
+	if cond < 40.0:
+		return 0.9
+	return 1.0
+
+
+## Ежедневный износ КСП (в начале суток, после определения погоды).
+func _outpost_decay_day() -> void:
+	var wf: float = 0.75 if difficulty == "easy" else (1.25 if difficulty == "hard" else 1.0)
+	var fresh_loss: float = 9.0
+	if weather in ["rain", "storm"]:
+		fresh_loss = 17.0
+	elif weather in ["snow", "blizzard"]:
+		fresh_loss = 13.0
+	if has_snow_cover():
+		fresh_loss += 3.0
+	ksp_fresh = clampf(ksp_fresh - fresh_loss * wf, 0.0, 100.0)
+	var prof_loss: float = 6.0 if weather in ["rain", "storm"] else 3.0
+	ksp_profile = clampf(ksp_profile - prof_loss * wf, 0.0, 100.0)
+
+
+## Итоги суток для хозяйства: износ техники, мораль, «душа компании». Возвращает строки для разбора.
+func _outpost_after_day() -> Array:
+	var lines: Array = []
+	var wf: float = 0.75 if difficulty == "easy" else (1.25 if difficulty == "hard" else 1.0)
+	var bad_w: bool = weather in ["rain", "storm", "blizzard"]
+	if uaz_used_today:
+		var wear: float = ((4.0 + (2.0 if bad_w else 0.0)) * wf)
+		uaz_cond = clampf(uaz_cond - wear, 0.0, 100.0)
+		lines.append("УАЗ: износ −%d%%, состояние %d%%" % [int(round(wear)), int(round(uaz_cond))])
+	if boat_used_today:
+		var wear2: float = ((5.0 + (2.0 if bad_w else 0.0)) * wf)
+		boat_cond = clampf(boat_cond - wear2, 0.0, 100.0)
+		lines.append("Лодка: износ −%d%%, состояние %d%%" % [int(round(wear2)), int(round(boat_cond))])
+	# мораль по итогам суток
+	var dm: float = 0.0
+	dm += 2.0 * float(day_stats.detained)
+	dm -= 3.0 * float(day_stats.escaped)
+	dm -= 4.0 * float(day_stats.wounded)
+	dm -= 8.0 * float(day_stats.killed)
+	if not order_failed:
+		dm += 3.0
+	if int(daily_task.get("done", 0)) == 1:
+		dm += 2.0
+	if bad_w:
+		dm -= 2.0
+	var tf: float = 0.0
+	var nf: int = 0
+	for s in soldiers:
+		if s.status == "ok":
+			tf += float(s.fatigue)
+			nf += 1
+	if nf > 0 and tf / float(nf) > 65.0:
+		dm -= 2.0
+	if absf(dm) > 0.01:
+		add_morale_all(dm)
+		lines.append("Мораль личного состава: %+d, средняя %d%%" % [int(round(dm)), int(round(outpost_morale()))])
+	# «душа компании»: +2 морали тем, кто служил с ним в одном наряде
+	var soul_ids: Array = []
+	for p in plans:
+		if not bool(p.get("started", false)):
+			continue
+		var has_soul: bool = false
+		for sid in plan_people(p):
+			var sp: Dictionary = soldier(int(sid))
+			if not sp.is_empty() and _has_trait(sp, "soul"):
+				has_soul = true
+		if has_soul:
+			for sid in plan_people(p):
+				var sp2: Dictionary = soldier(int(sid))
+				if not sp2.is_empty() and not _has_trait(sp2, "soul") and sp2.status == "ok" and not soul_ids.has(int(sid)):
+					soul_ids.append(int(sid))
+	if not soul_ids.is_empty():
+		for sid in soul_ids:
+			add_morale_soldier(int(sid), 2.0)
+		lines.append("Душа компании подбодрила товарищей по наряду: +2 к морали (%d чел.)" % soul_ids.size())
+	last_day_detained = int(day_stats.detained)
+	# низкая мораль без воспитательной работы — завтра командир отряда приедет с разбором
+	var had_political: bool = false
+	for wd in works_done_log:
+		if str(wd.get("kind", "")) in ["political", "leaflet"]:
+			had_political = true
+	if GameData.WAVE5_ENABLED and outpost_morale() < 45.0 and not had_political:
+		force_razbor = true
+		lines.append("Настроение в отряде упало, а воспитательной работы не было — ждите разбора.")
+	return lines
+
+
+# ---- работы на сутки ----
+
+func work_by_kind(kind: String) -> Dictionary:
+	for w in works_today:
+		if str(w.kind) == kind:
+			return w
+	return {}
+
+
+func _work_window(kind: String) -> Array:
+	var wi: Dictionary = GameData.WORKS.get(kind, {})
+	var st: float = float(wi.get("start", 0.0))
+	return [st, st + float(wi.get("dur", 60.0))]
+
+
+## Можно ли назначить работу (автоподбор людей). Возвращает {ok, workers, reason}.
+func can_assign_work(kind: String) -> Dictionary:
+	if not GameData.WORKS.has(kind):
+		return {"ok": false, "reason": "Неизвестная работа."}
+	if not work_by_kind(kind).is_empty():
+		return {"ok": false, "reason": "Уже назначена на сегодня."}
+	var wi: Dictionary = GameData.WORKS[kind]
+	match kind:
+		"plow_ksp":
+			if weather in ["storm", "blizzard"]:
+				return {"ok": false, "reason": "В грозу и метель на КСП не работают."}
+			if ksp_fresh >= 98.0:
+				return {"ok": false, "reason": "КСП и так свежая."}
+		"profile_ksp":
+			if weather in ["storm", "blizzard"]:
+				return {"ok": false, "reason": "В грозу и метель на КСП не работают."}
+			if ksp_profile >= 98.0:
+				return {"ok": false, "reason": "Профиль КСП в порядке."}
+		"upgrade_line":
+			if line_ready >= 98.0:
+				return {"ok": false, "reason": "Рубеж оборудован полностью."}
+		"repair_uaz":
+			if uaz_cond >= 98.0:
+				return {"ok": false, "reason": "УАЗ в порядке, ремонт не нужен."}
+		"repair_boat":
+			if boat_cond >= 98.0:
+				return {"ok": false, "reason": "Лодка в порядке, ремонт не нужен."}
+	var win: Array = _work_window(kind)
+	var ws: float = float(win[0])
+	var we: float = float(win[1])
+	var pool: Array = []
+	for s in soldiers:
+		if s.status != "ok":
+			continue
+		if is_soldier_busy(int(s.id), ws, we):
+			continue
+		pool.append(s)
+	var need: int = int(wi.get("workers", 2))
+	var picked: Array = []
+	if kind == "political":
+		var cands: Array = []
+		for s in pool:
+			if bool(s.commander):
+				cands.append(s)
+		if cands.is_empty():
+			return {"ok": false, "reason": "Нет свободного командира на вечер."}
+		cands.sort_custom(func(a, b):
+			var ao: int = 1 if _is_officer(a) else 0
+			var bo: int = 1 if _is_officer(b) else 0
+			if ao != bo:
+				return ao > bo
+			return float(a.fatigue) < float(b.fatigue))
+		picked.append(cands[0])
+	elif kind in ["repair_uaz", "repair_boat"]:
+		var spec: String = str(wi.get("spec", ""))
+		var sp_pool: Array = []
+		for s in pool:
+			if str(s.spec) == spec:
+				sp_pool.append(s)
+		if sp_pool.is_empty():
+			return {"ok": false, "reason": "Нет свободного %s на это время." % ("водителя" if kind == "repair_uaz" else "моториста")}
+		sp_pool.sort_custom(func(a, b): return float(a.fatigue) < float(b.fatigue))
+		var drv: Dictionary = sp_pool[0]
+		picked.append(drv)
+		pool.erase(drv)
+	elif kind == "leaflet":
+		# листок выпускает боец (не командир), лучше — «душа компании» или отдохнувший
+		var best: Dictionary = {}
+		for s in pool:
+			if bool(s.commander):
+				continue
+			if best.is_empty():
+				best = s
+				continue
+			var sa: float = (0.0 if _has_trait(s, "soul") else 5.0) + float(s.fatigue)
+			var sb: float = (0.0 if _has_trait(best, "soul") else 5.0) + float(best.fatigue)
+			if sa < sb:
+				best = s
+		if best.is_empty():
+			return {"ok": false, "reason": "Нет свободного бойца на вечер."}
+		picked.append(best)
+		pool.erase(best)
+	else:
+		# на КСП и рубеж в приоритете сапёр
+		if kind in ["plow_ksp", "profile_ksp", "upgrade_line"]:
+			for s in pool:
+				if str(s.spec) == "сапёр":
+					picked.append(s)
+					pool.erase(s)
+					break
+	var rest: Array = pool.duplicate()
+	rest.sort_custom(func(a, b): return float(a.fatigue) < float(b.fatigue))
+	for s in rest:
+		if picked.size() >= need:
+			break
+		picked.append(s)
+	if picked.size() < need:
+		return {"ok": false, "reason": "Не хватает свободных бойцов: нужно %d, свободно %d." % [need, picked.size()]}
+	var ids: Array = []
+	for s in picked:
+		ids.append(int(s.id))
+	return {"ok": true, "workers": ids, "reason": ""}
+
+
+func assign_work(kind: String) -> Dictionary:
+	var res: Dictionary = can_assign_work(kind)
+	if not bool(res.get("ok", false)):
+		return res
+	var win: Array = _work_window(kind)
+	var w: Dictionary = {"kind": kind, "worker_ids": (res.workers as Array).duplicate(), "start": float(win[0]), "end": float(win[1]), "started": false, "done": false}
+	works_today.append(w)
+	var nm: Array = []
+	for sid in w.worker_ids:
+		nm.append(soldier_name(int(sid), false))
+	log_msg("На работу «%s» назначены: %s." % [GameData.work_name(kind, has_snow_cover()), ", ".join(nm)], "muted")
+	return res
+
+
+func remove_work(kind: String) -> void:
+	for i in range(works_today.size()):
+		if str(works_today[i].kind) == kind and not bool(works_today[i].done):
+			works_today.remove_at(i)
+			return
+
+
+func _update_works() -> void:
+	for w in works_today:
+		if bool(w.done):
+			continue
+		if not bool(w.started) and day_time >= float(w.start):
+			w.started = true
+		if bool(w.started) and day_time >= float(w.end):
+			_finish_work(w)
+
+
+func _finish_work(w: Dictionary) -> void:
+	w.done = true
+	var kind: String = str(w.kind)
+	var workers: Array = w.worker_ids
+	var has_sapper: bool = false
+	var has_officer: bool = false
+	for sid in workers:
+		var s: Dictionary = soldier(int(sid))
+		if s.is_empty():
+			continue
+		if str(s.spec) == "сапёр":
+			has_sapper = true
+		if _is_officer(s):
+			has_officer = true
+		s.fatigue = clampf(float(s.fatigue) + 4.0, 0.0, 100.0)
+	var line_txt: String = ""
+	match kind:
+		"plow_ksp":
+			var gain: float = 14.0 if weather == "rain" else 28.0
+			if has_sapper:
+				gain *= 1.4
+			var before: float = ksp_fresh
+			ksp_fresh = clampf(ksp_fresh + gain, 0.0, 100.0)
+			line_txt = "КСП вспахано: свежесть %d%% → %d%%" % [int(round(before)), int(round(ksp_fresh))]
+		"profile_ksp":
+			var gain2: float = 15.0 if weather == "rain" else 30.0
+			if has_sapper:
+				gain2 *= 1.4
+			var b2: float = ksp_profile
+			ksp_profile = clampf(ksp_profile + gain2, 0.0, 100.0)
+			line_txt = "КСП профилировано: %d%% → %d%%" % [int(round(b2)), int(round(ksp_profile))]
+		"upgrade_line":
+			var gain3: float = 22.0 + (6.0 if has_sapper else 0.0)
+			var b3: float = line_ready
+			line_ready = clampf(line_ready + gain3, 0.0, 100.0)
+			line_txt = "Рубеж прикрытия: готовность %d%% → %d%%" % [int(round(b3)), int(round(line_ready))]
+		"repair_uaz", "repair_boat":
+			var used_part: bool = parts > 0
+			if used_part:
+				parts -= 1
+			var g: float = 35.0 if used_part else 15.0
+			var suffix: String = "" if used_part else " (без запчасти)"
+			if kind == "repair_uaz":
+				var b4: float = uaz_cond
+				uaz_cond = clampf(uaz_cond + g, 0.0, 100.0)
+				line_txt = "УАЗ отремонтирован: %d%% → %d%%%s" % [int(round(b4)), int(round(uaz_cond)), suffix]
+			else:
+				var b5: float = boat_cond
+				boat_cond = clampf(boat_cond + g, 0.0, 100.0)
+				line_txt = "Лодка отремонтирована: %d%% → %d%%%s" % [int(round(b5)), int(round(boat_cond)), suffix]
+		"political":
+			var gain_m: float = 10.0 if has_officer else 8.0
+			add_morale_all(gain_m)
+			for s in soldiers:
+				if s.status == "ok" and _has_trait(s, "grumbler"):
+					add_morale_soldier(int(s.id), 4.0)
+			line_txt = "Политинформация: мораль личного состава +%d, средняя %d%%" % [int(gain_m), int(round(outpost_morale()))]
+		"leaflet":
+			var gain_l: float = 5.0 + (4.0 if last_day_detained > 0 else 0.0)
+			add_morale_all(gain_l)
+			line_txt = "Боевой листок: мораль личного состава +%d, средняя %d%%" % [int(gain_l), int(round(outpost_morale()))]
+	works_done_log.append({"kind": kind, "text": line_txt})
+	log_msg("Работа завершена. " + line_txt + ".", "good")
+
+
+## Короткое описание состояния заставы для подсказок и итогов.
+func outpost_brief() -> String:
+	return "КСП: вспашка %d%%, профиль %d%% · УАЗ %d%% · лодка %d%% · рубеж %d%% · мораль %d%% · запчасти: %d" % [int(round(ksp_fresh)), int(round(ksp_profile)), int(round(uaz_cond)), int(round(boat_cond)), int(round(line_ready)), int(round(outpost_morale())), parts]
+
+
 func order_done_total() -> int:
 	return int(stats.get("order_done_days", 0))
 
@@ -2775,9 +3585,11 @@ func _award_experience() -> Array:
 			continue
 		var pairs: Array = []
 		if int(p.commander_id) >= 0:
-			pairs.append([int(p.commander_id), 2])
+			var cid: int = int(p.commander_id)
+			pairs.append([cid, 2 + (1 if _has_trait(soldier(cid), "green") else 0)])
 		for sid in p.member_ids:
-			pairs.append([int(sid), 1])
+			var msid: int = int(sid)
+			pairs.append([msid, 1 + (1 if _has_trait(soldier(msid), "green") else 0)])
 		for pair in pairs:
 			var sid2: int = int(pair[0])
 			if not gains.has(sid2) or int(pair[1]) > int(gains[sid2]):
@@ -2830,6 +3642,10 @@ func campaign_medals() -> Array:
 		out.append("all_orders")
 	if int(stats.get("escaped", 0)) == 0:
 		out.append("clean")
+	if ksp_fresh >= 70.0 and uaz_cond >= 70.0 and boat_cond >= 70.0 and line_ready >= 70.0:
+		out.append("caretaker")
+	if outpost_morale() >= 80.0:
+		out.append("soul_of_outpost")
 	return out
 
 
@@ -2895,6 +3711,16 @@ func _snapshot() -> Dictionary:
 		"intel_boost": intel_boost, "pending_levelups": pending_levelups.duplicate(true),
 		"earned_medals": earned_medals.duplicate(), "medals_recorded": medals_recorded,
 		"difficulty": difficulty, "daily_task": daily_task.duplicate(true),
+		"ksp_fresh": ksp_fresh, "ksp_profile": ksp_profile, "uaz_cond": uaz_cond, "boat_cond": boat_cond,
+		"line_ready": line_ready, "parts": parts, "works_today": works_today.duplicate(true),
+		"works_done_log": works_done_log.duplicate(true), "uaz_used_today": uaz_used_today,
+		"boat_used_today": boat_used_today, "last_day_detained": last_day_detained,
+		"modifiers": modifiers.duplicate(true), "event_flags": event_flags.duplicate(true),
+		"pending_event": pending_event.duplicate(true), "pending_choice": pending_choice.duplicate(true),
+		"choice_pending": choice_pending, "scheduled_events": scheduled_events.duplicate(true),
+		"midday_plan": midday_plan, "choice_time": choice_time,
+		"last_detained_sector": last_detained_sector, "force_razbor": force_razbor,
+		"chronicle": chronicle.duplicate(true), "last_choice_text": last_choice_text,
 		"rng_state": str(rng.state),
 	}
 
@@ -2954,6 +3780,36 @@ func _restore_snapshot(d: Dictionary) -> void:
 	if not GameData.DIFFICULTIES.has(difficulty):
 		difficulty = "normal"
 	daily_task = d.get("daily_task", {}).duplicate(true)
+	ksp_fresh = float(d.get("ksp_fresh", 80.0))
+	ksp_profile = float(d.get("ksp_profile", 65.0))
+	uaz_cond = float(d.get("uaz_cond", 80.0))
+	boat_cond = float(d.get("boat_cond", 85.0))
+	line_ready = float(d.get("line_ready", 20.0))
+	parts = int(d.get("parts", 2))
+	works_today = d.get("works_today", []).duplicate(true)
+	works_done_log = d.get("works_done_log", []).duplicate(true)
+	uaz_used_today = bool(d.get("uaz_used_today", false))
+	boat_used_today = bool(d.get("boat_used_today", false))
+	last_day_detained = int(d.get("last_day_detained", 0))
+	modifiers = d.get("modifiers", {}).duplicate(true)
+	event_flags = d.get("event_flags", {}).duplicate(true)
+	pending_event = d.get("pending_event", {}).duplicate(true)
+	pending_choice = d.get("pending_choice", {}).duplicate(true)
+	choice_pending = bool(d.get("choice_pending", false))
+	scheduled_events = d.get("scheduled_events", []).duplicate(true)
+	midday_plan = str(d.get("midday_plan", ""))
+	choice_time = float(d.get("choice_time", 0.0))
+	last_detained_sector = int(d.get("last_detained_sector", 0))
+	force_razbor = bool(d.get("force_razbor", false))
+	chronicle = d.get("chronicle", []).duplicate(true)
+	last_choice_text = str(d.get("last_choice_text", ""))
+	# старые сохранения: у бойцов может не быть черты и морали
+	for s in soldiers:
+		if s is Dictionary:
+			if not s.has("trait"):
+				s["trait"] = str(GameData.TRAIT_BY_ID.get(int(s.get("id", 0)), ""))
+			if not s.has("morale"):
+				s["morale"] = 60.0
 	speed = 0
 	pause_pending = false
 	# состояние ГПСЧ восстанавливаем, чтобы сутки после загрузки шли так же, как без загрузки

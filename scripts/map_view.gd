@@ -19,6 +19,7 @@ const C_ROAD_CASE := Color(0.50, 0.35, 0.20, 1.0)
 const C_ROAD_IN := Color(0.80, 0.69, 0.48, 1.0)
 const C_BORDER := Color(0.60, 0.21, 0.15, 1.0)
 const C_KSP := Color(0.38, 0.28, 0.14, 1.0)
+const C_COMMS := Vector2(18.2, 10.2)
 
 var state: GameState
 var map: MapData
@@ -201,6 +202,7 @@ func _draw() -> void:
 	_draw_sensors()
 	_draw_decor(full)
 	_draw_outpost_and_village(full)
+	_draw_outpost_state()
 	# маршруты и наряды
 	if show_plan_routes:
 		_draw_plan_routes()
@@ -631,6 +633,85 @@ func _draw_outpost_and_village(full: Rect2) -> void:
 		_label_box(oc + Vector2(-_tp * 1.3, -_tp * 1.68), "ЗАСТАВА", 9, Color(0.16, 0.14, 0.08, 0.98), Color(0.92, 0.88, 0.77, 0.9), Ui.font_bold, 2.0)
 	else:
 		_label_box(oc + Vector2(-_tp * 1.05, -_tp * 1.72), "ЗАСТАВА «РАССВЕТ»", maxi(10, int(_tp * 0.36)), Color(0.16, 0.14, 0.08, 0.98), Color(0.92, 0.88, 0.77, 0.9), Ui.font_bold, 3.0)
+
+
+## Хозяйство на карте: свежесть вспашки и профиль КСП, рубеж прикрытия у заставы и узла связи.
+func _draw_outpost_state() -> void:
+	if state == null or state.mode in ["intro", "end"]:
+		return
+	var ky: float = MapData.KSP_Y
+	var fresh: float = state.ksp_fresh
+	var prof: float = state.ksp_profile
+	# полоса КСП: цвет и насыщенность зависят от свежести вспашки
+	var band_col: Color
+	if fresh >= 70.0:
+		band_col = Color(0.36, 0.25, 0.12, 0.26)
+	elif fresh >= 35.0:
+		band_col = Color(0.45, 0.34, 0.18, 0.16)
+	else:
+		band_col = Color(0.60, 0.52, 0.34, 0.10)
+	var p_tl: Vector2 = to_px(Vector2(0.25, ky - 0.30))
+	var p_br: Vector2 = to_px(Vector2(float(MapData.COLS) - 0.25, ky + 0.30))
+	draw_rect(Rect2(p_tl, p_br - p_tl), band_col, true)
+	# борозда: свежая вспашка — сплошная, выветренная — прерывистая
+	if fresh >= 35.0:
+		draw_line(to_px(Vector2(0.25, ky)), to_px(Vector2(float(MapData.COLS) - 0.25, ky)), Color(0.26, 0.17, 0.08, 0.85), maxf(1.6, _tp * 0.055), true)
+	else:
+		_draw_dashed_line(to_px(Vector2(0.25, ky)), to_px(Vector2(float(MapData.COLS) - 0.25, ky)), Color(0.33, 0.24, 0.12, 0.72), maxf(1.4, _tp * 0.05), maxf(6.0, _tp * 0.42))
+	# гребни профилировки: чёткие высокие — при хорошем профиле, смазанные короткие — при плохом
+	var tx: float = 0.5
+	var good_prof: bool = prof >= 45.0
+	var prof_a: float = 0.32 + 0.58 * prof / 100.0
+	var half_h: float = (0.17 if good_prof else 0.08) * (0.55 + 0.45 * prof / 100.0)
+	while tx < float(MapData.COLS) - 0.4:
+		draw_line(to_px(Vector2(tx, ky - half_h)), to_px(Vector2(tx, ky + half_h)), Color(0.30, 0.20, 0.09, prof_a), maxf(1.0, _tp * 0.035), true)
+		if good_prof:
+			# светлый блик на гребне
+			draw_line(to_px(Vector2(tx + 0.035, ky - half_h)), to_px(Vector2(tx + 0.035, ky + half_h * 0.35)), Color(0.95, 0.86, 0.62, 0.42), maxf(1.0, _tp * 0.022), true)
+		tx += 0.22
+	# подпись состояния КСП
+	var ktxt: String = ("КСП %d/%d" % [int(round(fresh)), int(round(prof))]) if _compact else ("КСП: вспашка %d%% · профиль %d%%" % [int(round(fresh)), int(round(prof))])
+	var kc: Vector2 = to_px(Vector2(float(MapData.COLS) - (10.5 if _compact else 9.0), ky + 0.52))
+	_text_bg(kc, ktxt, 8 if _compact else maxi(9, int(_tp * 0.30)), Color(0.25, 0.18, 0.09, 0.96), Color(0.92, 0.88, 0.77, 0.86), Ui.font_mono, 2.0 if _compact else 2.5)
+	# узел связи на карте
+	var cc: Vector2 = to_px(C_COMMS)
+	var cs: float = maxf(8.0, _tp * 0.5) if _compact else maxf(11.0, _tp * 0.4)
+	var cr := Rect2(cc - Vector2(cs, cs) * 0.5, Vector2(cs, cs))
+	draw_rect(cr, Color(0.22, 0.34, 0.46, 1.0), true)
+	draw_rect(cr, Ui.C_CREAM, false, 1.4)
+	draw_line(cc + Vector2(0, -cs * 0.5), cc + Vector2(0, -cs * 1.25), Ui.C_CREAM, 1.6, true)
+	draw_circle(cc + Vector2(0, -cs * 1.28), 1.9, Ui.C_GOLD)
+	if _compact:
+		_text_center(cc + Vector2(0.0, cs * 0.95 + 6.0), "СВЯЗЬ", 8, Color(0.14, 0.20, 0.28, 0.96), Ui.font_mono)
+	else:
+		_text_bg(cc + Vector2(0.0, cs * 0.95 + 10.0), "УЗЕЛ СВЯЗИ", maxi(9, int(_tp * 0.28)), Color(0.14, 0.20, 0.28, 0.96), Color(0.92, 0.88, 0.77, 0.82), Ui.font_mono, 2.0)
+	# рубеж прикрытия: дуга вокруг заставы и узла связи, растёт с готовностью
+	var line: float = clampf(state.line_ready, 0.0, 100.0)
+	if line <= 0.0:
+		return
+	var lcol: Color = Color(0.45, 0.36, 0.20, 0.85).lerp(Color(0.12, 0.38, 0.16, 0.96), clampf(line / 80.0, 0.0, 1.0))
+	var lw: float = maxf(2.0, _tp * 0.085)
+	var sweep: float = TAU * clampf(line / 100.0, 0.10, 1.0)
+	var centers: Array = [[to_px(MapData.OUTPOST), _tp * 3.0], [cc, _tp * 3.5]]
+	for ce in centers:
+		var cpos: Vector2 = ce[0]
+		var rad: float = ce[1]
+		var a0: float = -PI / 2.0
+		if line >= 40.0:
+			# сплошная дуга с засечками на концах
+			draw_arc(cpos, rad, a0, a0 + sweep, 40, lcol, lw, true)
+			for ea in [a0, a0 + sweep]:
+				var dir: Vector2 = Vector2(cos(ea), sin(ea))
+				draw_line(cpos + dir * (rad - lw * 2.2), cpos + dir * (rad + lw * 2.2), lcol, lw + 0.6, true)
+		else:
+			# прерывистая дуга, пока рубеж не оборудован
+			var segs: int = 28
+			var da: float = sweep / float(segs)
+			for i in range(0, segs, 2):
+				draw_arc(cpos, rad, a0 + da * float(i), a0 + da * float(i + 1), 6, Color(lcol.r, lcol.g, lcol.b, 0.75), lw, true)
+	# подпись рубежа у заставы
+	var oc: Vector2 = to_px(MapData.OUTPOST)
+	_text_bg(oc + Vector2(_tp * 2.1, _tp * 1.75), ("РУБЕЖ %d%%" if _compact else "РУБЕЖ ПРИКРЫТИЯ %d%%") % int(round(line)), 8 if _compact else maxi(9, int(_tp * 0.30)), Color(0.14, 0.30, 0.14, 0.96) if line >= 40.0 else Color(0.36, 0.26, 0.12, 0.96), Color(0.92, 0.88, 0.77, 0.88), Ui.font_mono, 2.0 if _compact else 2.5)
 
 
 func _draw_plan_routes() -> void:

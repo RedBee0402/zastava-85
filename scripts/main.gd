@@ -536,6 +536,81 @@ func _modal_pad() -> int:
 
 # ====================================================================== МОДАЛЬНЫЕ ОКНА
 
+# ---- события с выбором (волна 5) ----
+
+func _sync_event_modal() -> void:
+	if not GameData.WAVE5_ENABLED:
+		return
+	if overlay_kind != "":
+		return
+	if state.mode == "planning" and not state.pending_event.is_empty():
+		_show_event_modal(state.pending_event)
+	elif state.mode == "execution" and state.choice_pending and not state.pending_choice.is_empty() and state.unhandled_alerts().is_empty():
+		_show_event_modal(state.pending_choice)
+
+
+func _show_event_modal(ev: Dictionary) -> void:
+	var is_mid: bool = str(ev.get("phase", "morning")) == "midday"
+	var p := Ui.panel(Ui.C_PAPER, Ui.C_RED_DARK if is_mid else Ui.C_GREEN, 2, _modal_pad())
+	p.custom_minimum_size = Vector2(_modal_w(720), 0)
+	var v := _vbox(7)
+	p.add_child(v)
+	var kick: String = ("СРОЧНОЕ ДОНЕСЕНИЕ · " + state.clock_str()) if is_mid else "УТРЕННЕЕ ДОНЕСЕНИЕ · 06:00"
+	v.add_child(Ui.label(kick, 11.5, Ui.C_RED_DARK if is_mid else Ui.C_INK_SOFT, "mono"))
+	var title := Ui.label(str(ev.get("title", "СОБЫТИЕ")), 19 if mobile else 24, Ui.C_GREEN, "bold", true)
+	v.add_child(title)
+	v.add_child(Ui.hline(Ui.C_INK_SOFT))
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(0, clampf(size.y - 420.0, 180.0, 420.0) if mobile else 360.0)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.scroll_deadzone = 8
+	v.add_child(sc)
+	var c := _vbox(8)
+	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(c)
+	var txt := Ui.label(str(ev.get("text", "")), 14 if mobile else 15, Ui.C_INK, "body", true)
+	txt.add_theme_constant_override("line_spacing", 2)
+	c.add_child(txt)
+	var opts: Array = ev.get("options", [])
+	for i in range(opts.size()):
+		var opt: Dictionary = opts[i]
+		var card := Ui.panel(Ui.C_PAPER_LIGHT, Ui.C_INK_FAINT, 1, 8)
+		var cv := _vbox(3)
+		card.add_child(cv)
+		var b := Ui.button(str(opt.get("label", "Выбрать")), "primary" if i == 0 else "green_soft", 14 if mobile else 15, 46)
+		b.pressed.connect(_on_event_option.bind(ev, opt))
+		cv.add_child(b)
+		var hint: String = str(opt.get("hint", ""))
+		if hint != "":
+			var hl := Ui.label(hint, 11.5 if mobile else 12, Ui.C_INK_SOFT, "italic", true)
+			cv.add_child(hl)
+		c.add_child(card)
+	v.add_child(Ui.label("Решение обязательно. Esc и кнопка «Назад» донесение не закрывают.", 10.5 if mobile else 11, Ui.C_INK_SOFT, "italic", true))
+	_set_modal(p, "event")
+	if is_mid:
+		Sfx.play("alert", -10.0)
+	else:
+		Sfx.play("click", -4.0)
+
+
+func _on_event_option(ev: Dictionary, opt: Dictionary) -> void:
+	if overlay_kind != "event":
+		return
+	var is_mid: bool = str(ev.get("phase", "morning")) == "midday"
+	var positive: bool = false
+	for op in opt.get("ops", []):
+		if op is Dictionary and (int(op.get("value", 0)) > 0 or float(op.get("delta", 0.0)) > 0.0 or float(op.get("morale", 0.0)) > 0.0 or float(op.get("all", 0.0)) > 0.0):
+			positive = true
+	state.resolve_event_choice(ev, opt)
+	_hide_modal()
+	Sfx.play("good" if positive else "click", -6.0)
+	if is_mid and state.mode == "execution":
+		state.speed = last_speed if last_speed > 0 else 4
+		_alert_sig_reset()
+	state.save_game("auto")
+	_do_refresh()
+
+
 func _set_modal(panel: Control, kind: String) -> void:
 	Ui.clear(overlay_center)
 	overlay_panel = panel
@@ -746,7 +821,7 @@ func _show_glossary() -> void:
 	var c := _vbox(8)
 	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sc.add_child(c)
-	for item in GameData.GLOSSARY:
+	for item in GameData.glossary():
 		var card := Ui.panel(Ui.C_PAPER_LIGHT, Ui.C_INK_FAINT, 1, 8)
 		var cv := _vbox(2)
 		card.add_child(cv)
@@ -833,6 +908,11 @@ func _show_service_book() -> void:
 		cv.add_child(Ui.label(str(info.name) + ("" if got else " — не получена"), 12.5 if mobile else 13.5, Ui.C_INK if got else Ui.C_INK_SOFT, "bold", true))
 		cv.add_child(Ui.label(str(info.desc), 11.5 if mobile else 12.5, Ui.C_INK if got else Ui.C_INK_SOFT, "body", true))
 		c.add_child(card)
+	# хроника последней смены: принятые решения
+	if not ServiceBook.last_chronicle.is_empty():
+		c.add_child(Ui.label("ХРОНИКА ПОСЛЕДНЕЙ СМЕНЫ", 11.5, Ui.C_INK_SOFT, "bold"))
+		for line in ServiceBook.last_chronicle:
+			c.add_child(Ui.label("• " + str(line), 12 if mobile else 12.5, Ui.C_INK_SOFT, "body", true))
 	_set_modal(p, "book")
 
 
@@ -1064,6 +1144,37 @@ func _show_debrief() -> void:
 		if float(ds.get("fish_kg", 0.0)) > 0.0:
 			iz.append("рыбы %.0f кг" % float(ds.fish_kg))
 		c.add_child(Ui.label("Изъято: " + ", ".join(iz) + ".", 12.5, Ui.C_INK_SOFT, "body", true))
+	# работы и состояние заставы
+	var wdone: Array = s.get("works", [])
+	var olog: Array = s.get("outpost", [])
+	var dec: String = str(s.get("decision", ""))
+	if not wdone.is_empty() or not olog.is_empty() or dec != "":
+		c.add_child(Ui.hline(Ui.C_INK_FAINT))
+		c.add_child(Ui.label("РАБОТЫ И СОСТОЯНИЕ ЗАСТАВЫ", 12, Ui.C_INK_SOFT, "bold"))
+		if dec != "":
+			c.add_child(Ui.label("Решение дня: " + dec, 12.5, Ui.C_GOLD_DARK, "bold", true))
+		for w in wdone:
+			var wh := _hbox(6)
+			wh.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var ws := Ui.label("✔", 12, C_GREEN_DARKEN, "bold")
+			ws.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			wh.add_child(ws)
+			var wt := Ui.label(str(w.get("text", "")), 12.5, Ui.C_INK, "body", true)
+			wt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			wh.add_child(wt)
+			c.add_child(wh)
+		for line in olog:
+			c.add_child(Ui.label("• " + str(line), 12.5, Ui.C_INK_SOFT, "body", true))
+
+	# хроника решений (события с выбором) — последние записи
+	var chron: Array = state.chronicle
+	if not chron.is_empty():
+		c.add_child(Ui.hline(Ui.C_INK_FAINT))
+		c.add_child(Ui.label("ХРОНИКА СОБЫТИЙ", 12, Ui.C_INK_SOFT, "bold"))
+		var from_i: int = maxi(0, chron.size() - 8)
+		for ci in range(from_i, chron.size()):
+			c.add_child(Ui.label("• " + str(chron[ci]), 12.5, Ui.C_INK_SOFT, "body", true))
+
 	# повышения квалификации бойцов — каждый отдельной строкой, чтобы легко читалось
 	var lv_up: Array = s.get("levelups", [])
 	if not lv_up.is_empty():
@@ -1316,6 +1427,7 @@ func _do_refresh() -> void:
 		map_view.selected_plan_id = selected_plan_id
 		_refresh_execution()
 	_refresh_alert_overlay()
+	_sync_event_modal()
 	map_view.queue_redraw()
 
 
@@ -1639,6 +1751,25 @@ func _build_planning() -> void:
 	btn_add.pressed.connect(_on_add_plan_pressed)
 	right_content.add_child(btn_add)
 
+	# застава и хозяйственные работы на сутки
+	right_content.add_child(Ui.hline(Ui.C_INK_FAINT))
+	var oh := _hbox(6)
+	oh.add_child(Ui.label("ЗАСТАВА И РАБОТЫ", 14, Ui.C_INK, "bold"))
+	oh.add_child(Ui.spacer(true))
+	oh.add_child(Ui.label("занимают людей на свои часы", 10.5, Ui.C_INK_SOFT, "italic"))
+	right_content.add_child(oh)
+	var st_panel := Ui.panel(Ui.C_PAPER_LIGHT, Ui.C_INK_FAINT, 1, 8)
+	var st_v := _vbox(4)
+	st_panel.add_child(st_v)
+	st_v.add_child(_meter_row("КСП · вспахана", state.ksp_fresh, "профиль %d%% · следы %s" % [int(round(state.ksp_profile)), "читаются" if state.ksp_fresh >= 35.0 else "не остаются"]))
+	st_v.add_child(_meter_row("УАЗ", state.uaz_cond, "запчасти: %d · %s" % [state.parts, "в норме" if state.uaz_cond >= 40.0 else "риск поломки"]))
+	st_v.add_child(_meter_row("Моторная лодка", state.boat_cond, "в норме" if state.boat_cond >= 40.0 else "риск поломки"))
+	st_v.add_child(_meter_row("Рубеж прикрытия", state.line_ready, "готовность"))
+	st_v.add_child(_meter_row("Мораль личного состава", state.outpost_morale(), ""))
+	right_content.add_child(st_panel)
+	for wkind in GameData.WORK_ORDER:
+		right_content.add_child(_work_row(str(wkind)))
+
 	right_content.add_child(Ui.hline(Ui.C_INK_FAINT))
 	# личный состав: командиры и бойцы отдельными группами, каждый — одной широкой строкой-карточкой
 	var free_n := 0
@@ -1650,7 +1781,7 @@ func _build_planning() -> void:
 	sh.add_child(Ui.spacer(true))
 	sh.add_child(Ui.label("свободно: %d из %d" % [free_n, state.soldiers.size()], 11.5, Ui.C_INK_SOFT, "mono"))
 	right_content.add_child(sh)
-	var legend_row := Ui.label("Командиры (сержанты и офицеры) возглавляют наряды. Бойцы распределяются автоматически: игра выбирает отдохнувших и подходящих по специальности. Цветная полоса слева — специальность; усталость снижает внимание и боеспособность.", 11.5, Ui.C_INK_SOFT, "italic", true)
+	var legend_row := Ui.label("Командиры (сержанты и офицеры) возглавляют наряды. Бойцы распределяются автоматически: игра выбирает отдохнувших и подходящих по специальности. Цветная полоса слева — специальность; ◆ — черта характера, настр. — мораль (ниже 30% — «уныние»); усталость снижает внимание и боеспособность.", 11.5, Ui.C_INK_SOFT, "italic", true)
 	right_content.add_child(legend_row)
 	var cmds: Array = []
 	var rest: Array = []
@@ -1779,6 +1910,90 @@ func _select_plan_toggle(pid: int) -> void:
 	request_refresh()
 
 
+func _meter_row(title: String, value: float, note: String = "") -> Control:
+	var h := _hbox(6)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tl := Ui.label(title, 11.5, Ui.C_INK, "bold")
+	tl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(tl)
+	h.add_child(Ui.spacer(true))
+	if note != "":
+		var nl := Ui.label(note, 10.5, Ui.C_INK_SOFT, "mono")
+		nl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		h.add_child(nl)
+	# шкала «наоборот»: высокое состояние — зелёная, низкое — красная
+	var bar := FatigueBar.new(100.0 - clampf(value, 0.0, 100.0), 56, 8)
+	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(bar)
+	var pl := Ui.label("%d%%" % int(round(value)), 11, Ui.C_INK, "mono")
+	pl.custom_minimum_size.x = 38
+	pl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	pl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(pl)
+	return h
+
+
+func _work_row(kind: String) -> Control:
+	var wi: Dictionary = GameData.WORKS.get(kind, {})
+	var w: Dictionary = state.work_by_kind(kind)
+	var assigned: bool = not w.is_empty()
+	var res: Dictionary = {} if assigned else state.can_assign_work(kind)
+	var can: bool = assigned or bool(res.get("ok", false))
+	var card := Ui.panel(Ui.C_PAPER_LIGHT if assigned else Ui.C_PAPER_DARK, C_GREEN_DARKEN if assigned else Ui.C_INK_FAINT, 1, 6)
+	var h := _hbox(8)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_child(h)
+	var v := _vbox(1)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(v)
+	var trow := _hbox(6)
+	trow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	trow.add_child(Ui.label(GameData.work_name(kind, state.has_snow_cover()), 12.5, Ui.C_INK, "bold"))
+	var win: Array = state._work_window(kind)
+	trow.add_child(Ui.label("%s–%s · %d чел." % [state.clock_str(float(win[0])), state.clock_str(float(win[1])), int(wi.get("workers", 2))], 10, Ui.C_INK_SOFT, "mono"))
+	v.add_child(trow)
+	v.add_child(Ui.label(str(wi.get("desc", "")), 11, Ui.C_INK_SOFT, "body", true))
+	if assigned:
+		var names: Array = []
+		for sid in w.worker_ids:
+			names.append(state.soldier_name(int(sid)))
+		v.add_child(Ui.label("Назначены: " + ", ".join(names), 11, C_GREEN_DARKEN, "bold", true))
+	elif not can:
+		v.add_child(Ui.label("Сейчас нельзя: " + str(res.get("reason", "")), 11, Ui.C_RED_DARK, "italic", true))
+	var btns := _vbox(0)
+	btns.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	btns.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if assigned:
+		var bc := Ui.button("Отменить", "ghost", 12, 34)
+		bc.custom_minimum_size.x = 92
+		bc.pressed.connect(_on_work_remove.bind(kind))
+		btns.add_child(bc)
+	else:
+		var ba := Ui.button("Назначить", "green_soft" if can else "ghost", 12, 34)
+		ba.custom_minimum_size.x = 92
+		ba.disabled = not can
+		ba.pressed.connect(_on_work_assign.bind(kind))
+		btns.add_child(ba)
+	h.add_child(btns)
+	return card
+
+
+func _on_work_assign(kind: String) -> void:
+	var res: Dictionary = state.assign_work(kind)
+	if not bool(res.get("ok", false)):
+		_menu_note = str(res.get("reason", ""))
+	_reset_scroll = false
+	request_refresh()
+
+
+func _on_work_remove(kind: String) -> void:
+	state.remove_work(kind)
+	_reset_scroll = false
+	request_refresh()
+
+
 func _soldier_card(s: Dictionary) -> Control:
 	var busy: Dictionary = state.soldier_busy_plan(int(s.id))
 	var wounded: bool = s.status == "wounded"
@@ -1791,7 +2006,10 @@ func _soldier_card(s: Dictionary) -> Control:
 	var card := Ui.panel(bg, bcol, 1, 6)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.mouse_filter = Control.MOUSE_FILTER_PASS
-	var tip: String = "%s %s %s\n%s\nОпыт %d · Внимание %d · Физподготовка %d · Боевая подготовка %d\nУсталость: %d%%" % [s.rank, s.surname, s.initials, s.role, int(s.exp), int(s.att), int(s.fit), int(s.combat), int(round(float(s.fatigue)))]
+	var tr_info: Dictionary = GameData.TRAITS.get(str(s.get("trait", "")), {})
+	var tip: String = "%s %s %s\n%s\nОпыт %d · Внимание %d · Физподготовка %d · Боевая подготовка %d\nУсталость: %d%% · Мораль: %d%%" % [s.rank, s.surname, s.initials, s.role, int(s.exp), int(s.att), int(s.fit), int(s.combat), int(round(float(s.fatigue))), int(round(float(s.get("morale", 60.0))))]
+	if not tr_info.is_empty():
+		tip += "\nЧерта «%s»: %s" % [str(tr_info.name), str(tr_info.desc)]
 	if not busy.is_empty():
 		tip += "\nЗанят: " + str(busy.label)
 	card.tooltip_text = tip
@@ -1845,21 +2063,40 @@ func _soldier_card(s: Dictionary) -> Control:
 	rl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rl.clip_text = true
 	rh.add_child(rl)
-	var bar := FatigueBar.new(float(s.fatigue), 64, 8)
+	var bar := FatigueBar.new(float(s.fatigue), 54, 8)
 	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	rh.add_child(bar)
-	var fl := Ui.label("уст. %d%%" % int(round(float(s.fatigue))), 10.5, Ui.C_INK_SOFT, "mono")
+	var mor: float = float(s.get("morale", 60.0))
+	var mor_col: Color = Ui.C_INK_SOFT
+	if mor < 30.0:
+		mor_col = Ui.C_RED_DARK
+	elif mor < 45.0:
+		mor_col = Ui.C_GOLD_DARK
+	var fl := Ui.label("уст. %d%% · настр. %d%%" % [int(round(float(s.fatigue))), int(round(mor))], 10.5, mor_col, "mono")
 	fl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	fl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	rh.add_child(fl)
 	v.add_child(rh)
-	# строка 3: опыт и навыки
+	# строка 3: черта характера, «уныние» и навыки
+	var st3 := _hbox(6)
+	st3.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tr_key: String = str(s.get("trait", ""))
+	if tr_key != "":
+		var tr_lbl := Ui.label("◆ " + GameData.trait_name(tr_key), 10.5, Ui.C_GOLD_DARK, "bold")
+		tr_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		st3.add_child(tr_lbl)
+	if mor < 30.0 and not killed and s.status == "ok":
+		var un_lbl := Ui.label("уныние", 10.5, Ui.C_RED_DARK, "bold")
+		un_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		st3.add_child(un_lbl)
 	var stats_txt: String = "опыт %d · внимание %d · физподготовка %d · боевая %d" % [int(s.exp), int(s.att), int(s.fit), int(s.combat)]
 	var sl := Ui.label(stats_txt, 11, Ui.C_INK_SOFT, "body")
+	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	sl.clip_text = true
-	v.add_child(sl)
+	st3.add_child(sl)
+	v.add_child(st3)
 	return card
 
 
@@ -2888,7 +3125,7 @@ func _process(delta: float) -> void:
 		return
 	if _uitest_active:
 		_uitest_time += delta
-		if _uitest_time > 150.0:
+		if _uitest_time > 1200.0:
 			print("UITEST TIMEOUT")
 			get_tree().quit()
 			return
@@ -2967,6 +3204,15 @@ func _run_autoshot(dir: String) -> void:
 	_on_intro_start()
 	await _wait_frames(4)
 	await _shot(dir + "/02_planning_empty.png")
+	# волна 4: блок «Застава и работы» (прокручиваем панель к нему)
+	var wlbl: Label = _find_label(right_content, "ЗАСТАВА И РАБОТЫ")
+	if wlbl != null:
+		right_scroll.ensure_control_visible(wlbl)
+		await _wait_frames(4)
+		await _shot(dir + "/02f_works_block.png")
+	_reset_scroll = true
+	request_refresh()
+	await _wait_frames(3)
 	_on_help_pressed()
 	await _wait_frames(5)
 	await _shot(dir + "/02b_help.png")
@@ -3008,11 +3254,48 @@ func _run_autoshot(dir: String) -> void:
 	state.save_plan(-1, "reserve", [], 0.0, 0.0, -1)
 	var bp: Array = [state.map.river_pos(6.0), state.map.river_pos(14.5)]
 	state.save_plan(-1, "boat", bp, 900.0, 480.0, -1)
+	# хозяйство: часть людей — на работы, состояние КСП/техники/рубежа для наглядности
+	state.ksp_fresh = 44.0
+	state.ksp_profile = 52.0
+	state.uaz_cond = 64.0
+	state.boat_cond = 78.0
+	state.line_ready = 46.0
+	state.add_morale_soldier(16, -36.0)   # брюзга «унывает» — видно в карточке
+	state.assign_work("plow_ksp")
+	state.assign_work("political")
 	selected_plan_id = int(state.plans[0].id)
 	_reset_scroll = true
 	request_refresh()
 	await _wait_frames(5)
 	await _shot(dir + "/04_planning_filled.png")
+	var wlbl2: Label = _find_label(right_content, "ЗАСТАВА И РАБОТЫ")
+	if wlbl2 != null:
+		right_scroll.ensure_control_visible(wlbl2)
+		await _wait_frames(3)
+		if mobile:
+			right_scroll.scroll_vertical += 175
+		await _wait_frames(4)
+		await _shot(dir + "/04b_works_assigned.png")
+		var clbl: Label = _find_label(right_content, "КОМАНДИРЫ · ")
+		if clbl != null:
+			right_scroll.ensure_control_visible(clbl)
+			await _wait_frames(3)
+			right_scroll.scroll_vertical += (360 if mobile else 300)
+			await _wait_frames(4)
+			await _shot(dir + "/04c_personnel.png")
+	_reset_scroll = true
+	request_refresh()
+	await _wait_frames(3)
+	# волна 5: утреннее донесение с выбором поверх планирования
+	if GameData.WAVE5_ENABLED:
+		state.pending_event = state._make_event("kolkhoz_help")
+		_do_refresh()
+		await _wait_frames(5)
+		await _shot(dir + "/04d_event_morning.png")
+		if overlay_kind == "event" and not state.pending_event.is_empty():
+			var mev: Dictionary = state.pending_event
+			_on_event_option(mev, mev.options[0])
+		await _wait_frames(3)
 	# начало суток
 	_on_start_day_pressed()
 	state.speed = 8
@@ -3059,6 +3342,7 @@ func _run_autoshot(dir: String) -> void:
 	var snow_shot: bool = false
 	var storm_shot: bool = false
 	var blizzard_shot: bool = false
+	var midnight_shot: bool = false
 	for i in range(11):
 		_on_debrief_continue()
 		await _wait_frames(2)
@@ -3070,6 +3354,13 @@ func _run_autoshot(dir: String) -> void:
 			if not state.reward_options.is_empty():
 				_on_reward_chosen(str(state.reward_options[0]))
 			await _wait_frames(2)
+		# утреннее донесение перед планированием: выбираем первый вариант
+		if overlay_kind == "event" and not state.pending_event.is_empty():
+			var aev: Dictionary = state.pending_event
+			var aopts: Array = aev.get("options", [])
+			if not aopts.is_empty():
+				_on_event_option(aev, aopts[0])
+			await _wait_frames(3)
 		if state.mode == "end":
 			break
 		if state.day == 8 and not storm_shot:
@@ -3096,6 +3387,22 @@ func _run_autoshot(dir: String) -> void:
 				await _shot(dir + "/10b_blizzard.png")
 		_on_start_day_pressed()
 		state.speed = 0
+		# волна 5: дневное событие с выбором (снимаем на вторые сутки)
+		if state.day == 2 and not midnight_shot:
+			midnight_shot = true
+			state.midday_plan = "light_on_river"
+			state.choice_time = 300.0
+			state.day_time = 300.0
+			state._check_events()
+			if state.choice_pending:
+				_do_refresh()
+				await _wait_frames(5)
+				await _shot(dir + "/05b_event_midday.png")
+				state.resolve_pending_choice_ai()
+				state.pause_pending = false
+				_hide_modal()
+				_do_refresh()
+				await _wait_frames(2)
 		var g: int = 0
 		while state.mode == "execution" and g < 3000:
 			g += 1
@@ -3293,8 +3600,54 @@ func _run_uitest() -> void:
 	_check(_find_label(right_content, "ЗАДАЧА ДНЯ") != null, "daily task block shown in planning brief")
 	var bstart_hdr: Button = _find_button(right_header, "НАЧАТЬ СУТКИ")
 	_check(bstart_hdr != null and _find_button(right_footer, "НАЧАТЬ СУТКИ") == null, "start-day button is pinned in the panel header, not in the scrolling footer")
-	_check(_find_label(right_content, "КОМАНДИРЫ · 5") != null and _find_label(right_content, "БОЙЦЫ · 16") != null, "personnel list is split into commanders and soldiers")
-	_check(_find_label(right_content, "свободно: 21 из 21") != null, "personnel header shows free count out of total")
+	_check(_find_label(right_content, "КОМАНДИРЫ · 5") != null and _find_label(right_content, "БОЙЦЫ · 17") != null, "personnel list is split into commanders and soldiers")
+	_check(_find_label(right_content, "свободно: 22 из 22") != null, "personnel header shows free count out of total")
+	# 1б. волна 4: блок «Застава и работы», показатели, черты и мораль в карточках
+	_check(_find_label(right_content, "ЗАСТАВА И РАБОТЫ") != null, "outpost works block shown in planning")
+	_check(_find_label(right_content, "КСП · вспахана") != null and _find_label(right_content, "УАЗ") != null and _find_label(right_content, "Моторная лодка") != null and _find_label(right_content, "Рубеж прикрытия") != null and _find_label(right_content, "Мораль личного состава") != null,
+		"outpost state meters shown: KSP, UAZ, boat, covering line, morale")
+	_check(_find_label(right_content, "профиль ") != null and _find_label(right_content, "запчасти: ") != null, "KSP profile and spare parts shown in meters")
+	var assign_btns: Array = []
+	_collect_buttons(right_content, "Назначить", assign_btns)
+	_check(assign_btns.size() == 7, "seven work rows with assign buttons (%d)" % assign_btns.size())
+	var trait_lbl: Label = _find_label(right_content, "◆ ")
+	_check(trait_lbl != null, "soldier cards show character trait")
+	var mor_lbl: Label = _find_label(right_content, "уст. ")
+	_check(mor_lbl != null and mor_lbl.text.contains("настр. "), "soldier cards show fatigue and morale")
+	if not assign_btns.is_empty():
+		await _click_panel(assign_btns[0])
+		await _wait_frames(3)
+		_check(state.works_today.size() == 1 and str(state.works_today[0].kind) == "plow_ksp", "first work (plow KSP) assigned from UI")
+		_check(_find_button(right_content, "Отменить") != null and _find_label(right_content, "Назначены: ") != null, "assigned work shows its crew and cancel button")
+		_check(_find_label(right_content, "занят · Вспахать КСП") != null, "soldier card marks the work as busy")
+		_check(_find_label(right_content, "свободно: 19 из 22") != null, "work crew reduces free soldiers count to 19 of 22")
+		var work_cancel: Button = _find_button(right_content, "Отменить")
+		if work_cancel != null:
+			await _click_panel(work_cancel)
+			await _wait_frames(3)
+		_check(state.works_today.is_empty() and _find_label(right_content, "свободно: 22 из 22") != null, "cancelled work frees the crew")
+	# 1в. волна 5: утреннее донесение с выбором (Esc не закрывает)
+	if GameData.WAVE5_ENABLED:
+		state.pending_event = state._make_event("kolkhoz_help")
+		_do_refresh()
+		await _wait_frames(3)
+		_check(overlay_kind == "event", "morning event opens a modal over planning")
+		_check(_find_label(overlay_center, "УТРЕННЕЕ ДОНЕСЕНИЕ") != null and _find_label(overlay_center, "ПРОСЬБА КОЛХОЗА") != null, "event modal shows kicker and title")
+		var evb1: Button = _find_button(overlay_center, "Дать двух бойцов")
+		var evb2: Button = _find_button(overlay_center, "Дать одного бойца")
+		var evb3: Button = _find_button(overlay_center, "Отказать")
+		_check(evb1 != null and evb2 != null and evb3 != null, "event modal shows all options as buttons")
+		_check(evb1 != null and evb1.custom_minimum_size.y >= 44.0, "event option button is at least 44 px high")
+		_check(evb3 != null and evb3.text == "Отказать" and _find_label(overlay_center, "−1 боец до 16:00 · +2 к оценке") != null and _find_label(overlay_center, "−2 к оценке") != null, "event hints are separate labels, not merged into button text")
+		await _press_key(KEY_ESCAPE)
+		await _wait_frames(3)
+		_check(overlay_kind == "event", "Esc does not close the event modal")
+		var rating_before_ev: float = state.rating
+		if evb3 != null:
+			await _click_ctrl(evb3)
+			await _wait_frames(4)
+		_check(overlay_kind == "" and state.pending_event.is_empty() and state.mode == "planning", "event choice closes the modal and returns to planning")
+		_check(is_equal_approx(state.rating, rating_before_ev - 2.0) and state.chronicle.size() == 1, "event choice applied (rating −2, chronicle recorded)")
 	# 2. справка и словарь
 	var bh: Button = _find_button(self, "?") if mobile else _find_button(self, "СПРАВКА")
 	_check(bh != null, "help button exists")
@@ -3527,7 +3880,7 @@ func _run_uitest() -> void:
 		_check(state.plans[0].type == "foot" and state.plan_people_count(state.plans[0]) == 4, "foot patrol auto team of 4")
 		_check(state.plans[0].points.size() == 2 and (state.plans[0].points[0] as Vector2) == Vector2(11.5, 5.5) and (state.plans[0].points[1] as Vector2) == Vector2(14.5, 5.5), "saved foot patrol keeps cell-centered route")
 		_check(_find_label(right_content, "занят · ") != null, "busy soldier card shows the assigned patrol")
-		_check(_find_label(right_content, "свободно: 17 из 21") != null, "personnel header shows free count after assigning a patrol")
+		_check(_find_label(right_content, "свободно: 18 из 22") != null, "personnel header shows free count after assigning a patrol")
 	# 4. КПП: неверная точка, затем верная
 	await _click_panel(_find_button(right_content, "+ СФОРМИРОВАТЬ"))
 	await _wait_frames(2)
@@ -3712,6 +4065,7 @@ func _run_uitest() -> void:
 		await _wait_frames(3)
 	# 12. прогон суток с кликами по тревогам
 	var total_alerts := 0
+	var events_seen := 0
 	var days_done := 0
 	var rewards_seen := 0
 	var all_ok := true
@@ -3729,6 +4083,19 @@ func _run_uitest() -> void:
 				_alert_ov_sig = ""
 				_do_refresh()
 				await _wait_frames(2)
+				# дневное событие с выбором (волна 5): обязательный выбор первого варианта
+				if overlay_kind == "event":
+					events_seen += 1
+					var ev_btns: Array = []
+					_collect_buttons(overlay_center, "", ev_btns)
+					if not ev_btns.is_empty():
+						await _click_ctrl(ev_btns[0])
+						await _wait_frames(3)
+					else:
+						state.resolve_pending_choice_ai()
+					state.speed = 0
+					_do_refresh()
+					await _wait_frames(2)
 				var g2 := 0
 				while alert_overlay.visible and overlay_kind == "" and g2 < 10:
 					g2 += 1
@@ -3791,6 +4158,14 @@ func _run_uitest() -> void:
 				if breward != null:
 					await _click_ctrl(breward)
 					await _wait_frames(4)
+			# утреннее донесение с выбором перед планированием следующего дня
+			if overlay_kind == "event":
+				events_seen += 1
+				var m_btns: Array = []
+				_collect_buttons(overlay_center, "", m_btns)
+				if not m_btns.is_empty():
+					await _click_ctrl(m_btns[0])
+					await _wait_frames(4)
 			if state.mode != "planning" or overlay_kind != "":
 				all_ok = false
 				print("FAIL  transition to next day planning, day=", day_idx, " mode=", state.mode, " overlay=", overlay_kind)
@@ -3807,7 +4182,7 @@ func _run_uitest() -> void:
 				print("FAIL  could not start day ", day_idx + 1)
 				break
 	_check(all_ok and days_done == 11, "full 12-day campaign loop through UI (days advanced: %d)" % days_done)
-	_check(total_alerts > 0, "alert overlay was interacted with (%d alert views)" % total_alerts)
+	_check(total_alerts > 0, "alert overlay was interacted with (%d alert views, %d choice events)" % [total_alerts, events_seen])
 	_check(all_ok and rewards_seen == 2, "rewards offered after days 4 and 8 (%d)" % rewards_seen)
 	_check(state.upgrades.size() == 2, "two upgrades chosen during campaign (%d)" % state.upgrades.size())
 	_check(state.has_snow_cover(), "winter snow cover on day 12")
@@ -3818,7 +4193,7 @@ func _run_uitest() -> void:
 		await _click_ctrl(bnew)
 		await _wait_frames(4)
 		_check(state.mode == "planning" and state.day == 1 and overlay_kind == "", "new campaign restarts at day 1 planning")
-		_check(state.tutorial_step == 1 and state.upgrades.is_empty() and state.soldiers.size() == 21, "new campaign resets tutorial, upgrades and roster")
+		_check(state.tutorial_step == 1 and state.upgrades.is_empty() and state.soldiers.size() == 22, "new campaign resets tutorial, upgrades and roster")
 		_check(state.earned_medals.is_empty() and not state.medals_recorded, "new campaign resets campaign medals state")
 		var bskip3: Button = _find_button(right_content, "Пропустить") if mobile else _find_button(right_content, "ПРОПУСТИТЬ ОБУЧЕНИЕ")
 		_check(bskip3 != null, "tutorial panel shown again in new campaign")

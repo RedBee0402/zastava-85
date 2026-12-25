@@ -34,6 +34,8 @@ func _initialize() -> void:
 			if st.pause_pending:
 				st.pause_pending = false
 				if st.mode == "execution":
+					if st.choice_pending and not st.pending_choice.is_empty():
+						st.resolve_pending_choice_ai()
 					ai.handle_alerts(st)
 		if st.mode != "debrief":
 			print("ERROR mode=", st.mode)

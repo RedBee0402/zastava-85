@@ -16,6 +16,7 @@ static var total_armed: int = 0
 static var total_cars: int = 0
 static var medals: Array = []
 static var last_difficulty: String = "normal"
+static var last_chronicle: Array = []
 static var _loaded: bool = false
 
 
@@ -41,6 +42,11 @@ static func load_book() -> void:
 	var d: String = str(cf.get_value("prefs", "difficulty", "normal"))
 	if GameData.DIFFICULTIES.has(d):
 		last_difficulty = d
+	last_chronicle = []
+	var cr = cf.get_value("career", "last_chronicle", [])
+	if cr is Array:
+		for line in cr:
+			last_chronicle.append(str(line))
 
 
 static func save_book() -> void:
@@ -55,6 +61,7 @@ static func save_book() -> void:
 	cf.set_value("career", "total_armed", total_armed)
 	cf.set_value("career", "total_cars", total_cars)
 	cf.set_value("career", "medals", medals)
+	cf.set_value("career", "last_chronicle", last_chronicle)
 	cf.set_value("prefs", "difficulty", last_difficulty)
 	cf.save(PATH)
 
@@ -95,6 +102,7 @@ static func finish_campaign(state: GameState) -> Array:
 	total_contraband += int(state.stats.get("contraband_rub", 0))
 	total_armed += int(state.stats.get("armed", 0))
 	total_cars += int(state.stats.get("cars", 0))
+	last_chronicle = state.chronicle.duplicate()
 	save_book()
 	return fresh
 

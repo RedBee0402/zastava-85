@@ -51,7 +51,48 @@ func _tired_count(st: GameState) -> int:
 	return n
 
 
+## Ответы на утренние донесения с выбором (волна 5).
+func answer_events(st: GameState) -> void:
+	var guard := 0
+	while not st.pending_event.is_empty() and guard < 5:
+		guard += 1
+		var ev: Dictionary = st.pending_event
+		var opts: Array = ev.get("options", [])
+		if opts.is_empty():
+			st.pending_event = {}
+			break
+		var pick: int = 0
+		match str(ev.get("id", "")):
+			"sergeant_leave":
+				pick = 0 if st.outpost_morale() > 66.0 else 1
+			"spare_parts_offer":
+				pick = 0 if st.parts >= 2 else 1
+			"detained_talks":
+				pick = 0 if st.day <= 9 else 1
+			_:
+				pick = 0
+		st.resolve_event_choice(ev, opts[clampi(pick, 0, opts.size() - 1)])
+
+
+## Хозяйственные работы: чинить технику, поддерживать КСП, рубеж и настроение (волна 4).
+func assign_works_ai(st: GameState) -> void:
+	if st.uaz_cond < 55.0:
+		st.assign_work("repair_uaz")
+	if st.boat_cond < 55.0:
+		st.assign_work("repair_boat")
+	if st.outpost_morale() < 62.0:
+		st.assign_work("political")
+	if st.ksp_fresh < 55.0:
+		st.assign_work("plow_ksp")
+	elif st.ksp_profile < 55.0:
+		st.assign_work("profile_ksp")
+	if st.line_ready < 70.0:
+		st.assign_work("upgrade_line")
+
+
 func plan_ai(st: GameState) -> void:
+	answer_events(st)
+	assign_works_ai(st)
 	var m: MapData = st.map
 	_try(st, "reserve", [], 0.0, 0.0, -1)
 	# лодочный дозор на реке каждую ночь

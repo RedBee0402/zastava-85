@@ -121,7 +121,7 @@ func _initialize() -> void:
 	st3.start_campaign(1234)
 	_check(is_equal_approx(st3.night_vis_factor(), 0.68), "base night vision factor 0.68")
 	_check(is_equal_approx(st3.boat_speed(), MapData.BOAT_SPEED), "base boat speed")
-	_check(st3.soldiers.size() == 21, "base roster has 21 soldiers")
+	_check(st3.soldiers.size() == 22, "base roster has 22 soldiers")
 	st3._roll_reward()
 	_check(st3.pending_reward and st3.reward_options.size() == 2, "reward roll offers 2 upgrade options")
 	_check(st3.reward_options[0] != st3.reward_options[1], "reward options are distinct")
@@ -133,7 +133,7 @@ func _initialize() -> void:
 	_check(st3.has_upgrade(chosen) and not st3.pending_reward and st3.rewards_given == 1, "upgrade applied and reward cleared")
 	st3.apply_upgrade(chosen)
 	_check(st3.upgrades.size() == 1 and st3.rewards_given == 1, "same upgrade cannot be applied twice")
-	_check(st3.soldiers.size() == (22 if chosen == "second_dog" else 21), "second kinolog arrives only with 'second_dog' upgrade")
+	_check(st3.soldiers.size() == (23 if chosen == "second_dog" else 22), "second kinolog arrives only with 'second_dog' upgrade")
 	st3.apply_upgrade("night_vision")
 	st3.apply_upgrade("boat_motor")
 	st3.apply_upgrade("better_food")
@@ -141,7 +141,7 @@ func _initialize() -> void:
 	st3.apply_upgrade("medical")
 	_check(is_equal_approx(st3.night_vis_factor(), 0.80), "night vision upgrade raises night detection")
 	_check(is_equal_approx(st3.boat_speed(), MapData.BOAT_SPEED * 1.2), "boat motor upgrade speeds up the boat")
-	_check(st3.soldiers.size() == 22 and not st3.soldier(22).is_empty(), "second kinolog added to roster")
+	_check(st3.soldiers.size() == 23 and not st3.soldier(22).is_empty(), "second kinolog added to roster")
 	st3.pending_reward = false
 	st3._roll_reward()
 	_check(not st3.pending_reward and st3.upgrades.size() == 5, "no reward offered when all 5 upgrades are owned")
@@ -334,7 +334,7 @@ func _initialize() -> void:
 	sv.save_game("slot3")
 	var sv2 := GameState.new(MapData.new(1985))
 	sv2.load_game("slot3")
-	_check(sv2.day == 5 and sv2.weather == "snow" and sv2.upgrades.size() == 2 and sv2.soldiers.size() == 22, "snow day, upgrades and extra soldier survive save/load")
+	_check(sv2.day == 5 and sv2.weather == "snow" and sv2.upgrades.size() == 2 and sv2.soldiers.size() == 23, "snow day, upgrades and extra soldier survive save/load")
 	_check(sv2.events_today.size() == 1 and str(sv2.events_today[0].text) == "Тестовое событие." and sv2.tutorial_step == -1, "events and skipped tutorial survive save/load")
 
 	# ---------- 11. привязка маршрутов и позиций наземных нарядов к клеткам
@@ -541,12 +541,19 @@ func _initialize() -> void:
 	mstate.stats.cars = 1
 	mstate.stats.order_done_days = 12
 	mstate.stats.escaped = 0
+	mstate.ksp_fresh = 75.0
+	mstate.uaz_cond = 75.0
+	mstate.boat_cond = 75.0
+	mstate.line_ready = 75.0
+	mstate.soldiers = GameData.make_roster()
+	for ms in mstate.soldiers:
+		ms["morale"] = 85.0
 	var meds: Array = mstate.campaign_medals()
 	var all_meds := true
-	for k in ["first_arrest", "excellent", "reliable", "bloodless", "contraband", "armed", "intercept", "all_orders", "clean"]:
+	for k in ["first_arrest", "excellent", "reliable", "bloodless", "contraband", "armed", "intercept", "all_orders", "clean", "caretaker", "soul_of_outpost"]:
 		if not meds.has(k):
 			all_meds = false
-	_check(all_meds and not meds.has("veteran") and meds.size() == 9, "campaign_medals returns 9 campaign medals incl. intercept (%s)" % str(meds))
+	_check(all_meds and not meds.has("veteran") and meds.size() == 11, "campaign_medals returns 11 campaign medals incl. intercept and caretaker (%s)" % str(meds))
 	var mstate2 := GameState.new(MapData.new(1985))
 	mstate2.rating = 30.0
 	mstate2.stats = mstate2._empty_stats()
